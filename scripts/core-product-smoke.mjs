@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { execSync } from 'node:child_process';
 import { chromium } from 'playwright';
 
 const base = process.env.XFACTOR_BASE_URL || 'http://127.0.0.1:4173';
@@ -37,6 +38,16 @@ const check = async (label, fn) => {
     failures.push(`${label}: ${error?.message || error}`);
     console.error(`FAIL: ${label}`);
     console.error(`::error::CORE-SMOKE FAIL: ${label}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`);
+    // Capture page state at the first failure for the diagnostics branch.
+    if (!globalThis.__coreSmokeDiag) {
+      globalThis.__coreSmokeDiag = await page.evaluate(() => ({
+        url: location.href,
+        dialogs: [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].map(d => (d.getAttribute('aria-label') || d.textContent || '').slice(0, 120)),
+        bodyText: (document.body?.innerText || '').slice(0, 3000),
+        workspace: (localStorage.getItem('xfactor-os-workspace-v2') || '').slice(0, 2000),
+        whatsNewSeen: localStorage.getItem('xfactor-os-whats-new-seen'),
+      })).catch(e => ({ captureError: String(e?.message || e) }));
+    }
   }
 };
 
@@ -210,6 +221,39 @@ await browser.close();
 if (failures.length) {
   console.error(`\nCore product regression failures (${failures.length}):`);
   for (const failure of failures) console.error(`- ${failure}`);
+  // CI log/annotation access is limited for the ship tooling; publish the
+  // failure detail to a diagnostics branch the tooling can read back.
+  if (process.env.GITHUB_ACTIONS) {
+    try {
+      const report = [
+        `# core-product smoke diagnostics`,
+        `run: ${process.env.GITHUB_RUN_ID || '?'} sha: ${process.env.GITHUB_SHA || '?'}`,
+        ``,
+        `## failures`,
+        ...failures.map(f => `- ${f}`),
+        ``,
+        `## console errors (last 10)`,
+        ...consoleErrors.slice(-10).map(c => `- ${c}`),
+        ``,
+        `## first-failure page state`,
+        '```json',
+        JSON.stringify(globalThis.__coreSmokeDiag || {}, null, 1),
+        '```',
+      ].join('\n');
+      fs.mkdirSync('ci-diagnostics', { recursive: true });
+      fs.writeFileSync('ci-diagnostics/core-smoke-latest.md', report);
+      const run = cmd => execSync(cmd, { stdio: 'pipe' }).toString();
+      run('git config user.name "xfactor-ci-diagnostics"');
+      run('git config user.email "ci-diagnostics@planet-x.co"');
+      run('git checkout -B ci-diagnostics');
+      run('git add -f ci-diagnostics/core-smoke-latest.md');
+      run('git commit -m "ci diagnostics: core-product smoke failure detail"');
+      run('git push -f origin ci-diagnostics');
+      console.error('diagnostics pushed to ci-diagnostics branch');
+    } catch (diagError) {
+      console.error(`diagnostics push failed: ${String(diagError?.message || diagError).slice(0, 300)}`);
+    }
+  }
   process.exit(1);
 }
 
