@@ -37,6 +37,8 @@ export interface Incident {
   archived: boolean;
   createdAt: number;
   updatedAt: number;
+  /** Soft-delete marker (M1): set when the entity is in Trash. Lists filter it out; restore clears it. */
+  deletedAt?: number;
 }
 
 export interface Pile {
@@ -46,9 +48,10 @@ export interface Pile {
   collapsed: boolean;
   createdAt: number;
   updatedAt: number;
+  deletedAt?: number;
 }
 
-export type TombstoneKind = 'incident' | 'signal' | 'asset' | 'pile';
+export type TombstoneKind = 'incident' | 'signal' | 'asset' | 'pile' | 'layout';
 
 /**
  * A deletion marker. Per-entity merge (sync + cross-tab) uses tombstones so
@@ -70,6 +73,7 @@ export interface Signal {
   done: boolean;
   createdAt: number;
   updatedAt: number;
+  deletedAt?: number;
 }
 
 export interface Asset {
@@ -87,7 +91,10 @@ export interface Asset {
   archived: boolean;
   createdAt: number;
   updatedAt: number;
+  deletedAt?: number;
 }
+
+export type TrashEntityKind = 'incident' | 'pile' | 'signal' | 'asset' | 'layout';
 
 export interface ActivityEvent {
   id: string;
@@ -95,6 +102,11 @@ export interface ActivityEvent {
   label: string;
   incidentId?: string;
   createdAt: number;
+  /** Entity a destructive/restore action refers to; lets Tape offer Restore (M1). */
+  entityKind?: TrashEntityKind;
+  entityId?: string;
+  /** Coalesced edit count for repeated incident edits in one session (M2). */
+  editCount?: number;
 }
 
 export interface SavedLayout {
@@ -102,6 +114,8 @@ export interface SavedLayout {
   name: string;
   positions: Record<string, Position>;
   createdAt: number;
+  updatedAt?: number;
+  deletedAt?: number;
 }
 
 export interface WorkspaceState {

@@ -1,7 +1,7 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
 
 const packageVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version as string
 
@@ -21,6 +21,18 @@ export default defineConfig({
       name: 'xfactor-version-stamp',
       transformIndexHtml(html) {
         return html.replaceAll('__XFACTOR_VERSION__', packageVersion)
+      },
+    },
+    {
+      // M5: service-worker cache names derive from the app version.
+      // public/sw.js carries the __XFACTOR_VERSION__ placeholder; stamp
+      // the emitted copy so each release gets fresh, versioned caches.
+      name: 'xfactor-sw-version-stamp',
+      closeBundle() {
+        const swPath = resolve(__dirname, 'dist/sw.js')
+        if (!existsSync(swPath)) return
+        const stamped = readFileSync(swPath, 'utf8').replaceAll('__XFACTOR_VERSION__', packageVersion)
+        writeFileSync(swPath, stamped)
       },
     },
   ],

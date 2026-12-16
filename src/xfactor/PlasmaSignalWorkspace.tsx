@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { Check, Pin, RotateCcw, Search, Sparkles, Trash2 } from 'lucide-react';
 import { Plasma, PlasmaProvider, type Offset } from '@cruxgarden/plasma-ui';
 import type { Incident, Signal, SignalType } from './domain';
+import { useCommittedField } from './commitField';
 import type { MatterMaterial, MatterSlot, PlasmaController, PlasmaLook, PlasmaPolicy } from './plasmaMode';
 import { beginMomentum, joinedAny, momentumTarget, sampleMomentum, type PointerMomentum } from './spatialPhysics';
 import { loadM6Settings } from './m6Settings';
@@ -96,6 +97,12 @@ function signalMaterial(signal: Signal, plasma: PlasmaController): MatterMateria
   return plasma.matterMap[signal.type];
 }
 
+
+function SignalTextField({signal,onUpdate,plasma}:{signal:Signal;onUpdate:(id:string,changes:Partial<Signal>)=>void;plasma?:boolean}) {
+  const field = useCommittedField(signal.id, signal.text, value => onUpdate(signal.id, { text: value }));
+  return <textarea {...(plasma ? { 'data-plasma-nodrag': true } : {})} value={field.value} onChange={event => field.setValue(event.target.value)} onBlur={field.commitNow}/>;
+}
+
 function NormalSignalList({
   signals,
   incidents,
@@ -112,7 +119,7 @@ function NormalSignalList({
     <button onClick={() => onUpdate(signal.id, { done: !signal.done })}>{signal.done ? <Check size={14}/> : <span className={`sig-dot ${signal.type}`}/>}</button>
     <div className="signal-body">
       <small>{signal.type.toUpperCase()} · {relative(signal.createdAt)} AGO</small>
-      <textarea value={signal.text} onChange={event => onUpdate(signal.id, { text: event.target.value })}/>
+      <SignalTextField signal={signal} onUpdate={onUpdate}/>
       <div className="signal-routing">
         <select value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}>
           <option value="spark">SPARK</option><option value="task">TASK</option><option value="note">NOTE</option><option value="link">LINK</option>
@@ -142,7 +149,7 @@ function SignalSurfaceContent({
 }) {
   return <div className={`xf-plasma-note-inner ${material ? `matter-inner material-${material}` : ''}`}>
     <div className="xf-plasma-note-head"><span>{signal.type.toUpperCase()} · {relative(signal.createdAt)} AGO{material ? ` · ${material.toUpperCase()}` : ''}</span><button data-plasma-nodrag className={signal.pinned ? 'active' : ''} onClick={() => onUpdate(signal.id, { pinned: !signal.pinned })}><Pin size={12}/></button></div>
-    <textarea data-plasma-nodrag value={signal.text} onChange={event => onUpdate(signal.id, { text: event.target.value })}/>
+    <SignalTextField signal={signal} onUpdate={onUpdate} plasma/>
     <div className="xf-plasma-note-route" data-plasma-nodrag>
       <select value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}><option value="spark">SPARK</option><option value="task">TASK</option><option value="note">NOTE</option><option value="link">LINK</option></select>
       <select value={signal.incidentId ?? ''} onChange={event => onUpdate(signal.id, { incidentId: event.target.value || undefined })}><option value="">UNROUTED</option>{incidents.map(incident => <option key={incident.id} value={incident.id}>{incident.name}</option>)}</select>

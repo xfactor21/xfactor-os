@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, Archive, Boxes, Command, Crosshair, Download, ExternalLink, FileJson, FileText, Flame,
   FolderMinus, FolderPlus, Grip, Hammer, History, Image, Layers3, Link2, Music, Pin, Plus, Radio,
@@ -10,16 +10,23 @@ import { applyM6Settings, loadM6Settings, type M6Settings } from './m6Settings';
 import PlasmaSignalWorkspace from './PlasmaSignalWorkspace';
 import GlobalSpatialToggle from './GlobalSpatialToggle';
 import { SpatialRoomProvider, SpatialSurface } from './TrueSpatial';
-import { gcSpatialOffsets, removeSpatialOffsetsFor } from './spatialOffsets';
+import { gcSpatialOffsets } from './spatialOffsets';
 import { bundleBadge, linkSpatialEntities } from './spatialBundles';
 import { usePlasmaMode } from './plasmaMode';
 import './spatialGlobal.css';
 import type { Asset, Incident, IncidentPriority, IncidentStatus, Signal, SignalType, WorkspaceState } from './domain';
 import {
-  dismissQuarantine, event, exportWorkspace, loadWorkspace, loadWorkspaceWithRecovery,
+  appendCoalescedIncidentEdit, dismissQuarantine, event, exportWorkspace, loadWorkspace, loadWorkspaceWithRecovery,
   newAsset, newIncident, newLayout, newPile, newSignal, normalizeWorkspace, normalizeWorkspaceLenient,
   saveWorkspace, workspaceClock, WORKSPACE_STORAGE_KEY, type WorkspaceRecovery
 } from './store';
+import { isEntityTrashed, liveAssets, liveIncidents, liveLayouts, livePiles, liveSignals, restoreEntity, softDeleteEntity } from './trash';
+import { createDragSession, rotatedCardBoundsPct, type DragSession } from './drag';
+import { useCommittedField } from './commitField';
+import { validateAccountInput } from './accountValidation';
+import { LazyRoom } from '../components/RoomErrorBoundary';
+import { SW_UPDATE_EVENT, applySwUpdate } from '../pwaRuntime';
+import { isTauri } from '../lib/platform';
 import { mergeWorkspaces, resolveSyncConflict, withTombstone, type SyncConflictStrategy } from './workspaceMerge';
 import { applyBackup, buildBackup, parseBackup, type BackupPreview, type FullBackup } from './backup';
 import { STORAGE_ERROR_EVENT, storageFailureMessage, type StorageErrorDetail } from './safeStorage';
@@ -30,17 +37,9 @@ import { useAuthStore } from '../stores/authStore';
 import { supabaseConfigured } from '../lib/supabase';
 import './xfactor.css';
 
-const Studio = lazy(() => import('../modules/studio'));
-const DeveloperWorkbench = lazy(() => import('./DeveloperWorkbench'));
-const FileExplorerRoom = lazy(() => import('./FileExplorerRoom'));
-const BrowserRoom = lazy(() => import('./BrowserRoom'));
-const SettingsRoom = lazy(() => import('./SettingsRoom'));
-const FabrixSuiteRoom = lazy(() => import('./FabrixSuiteRoom'));
-
 declare const __XFACTOR_VERSION__: string;
 type View = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'fabrix' | 'files' | 'browser' | 'terminal' | 'settings';
 const BUILD_VERSION = __XFACTOR_VERSION__;
-type DragState = { id: string; ox: number; oy: number; rect: DOMRect };
 type VaultCategory = 'all'|'browser'|'code'|'images'|'media'|'links'|'studio'|'files';
 
 const assetIcon = (kind: string) => kind === 'image' ? Image : kind === 'audio' ? Music : kind === 'video' ? Video : kind === 'code' ? Code2 : kind === 'studio' ? Hammer : FileText;
@@ -85,8 +84,13 @@ export default function ChaosDeck() {
   const [persistenceError, setPersistenceError] = useState(false);
   const [cloudError, setCloudError] = useState(false);
   const [notice,setNotice]=useState<string>();
+  const [confirmRequest,setConfirmRequest]=useState<{title:string;body:string;confirmLabel:string;onConfirm:()=>void}|null>(null);
+  const [undoToast,setUndoToast]=useState<{label:string;onUndo:()=>void}|null>(null);
+  const undoTimer=useRef<number|null>(null);
+  const [swUpdateReady,setSwUpdateReady]=useState(false);
+  const [dragPreview,setDragPreview]=useState<{id:string;x:number;y:number}|null>(null);
   const [m6Settings,setM6Settings]=useState<M6Settings>(loadM6Settings);
-  const drag = useRef<DragState | null>(null);
+  const dragSession=useRef<DragSession|null>(null);
   const floorRef = useRef<HTMLDivElement>(null);
   const importRef=useRef<HTMLInputElement>(null);
   const fileRef=useRef<HTMLInputElement>(null);
@@ -99,6 +103,14 @@ export default function ChaosDeck() {
   const initAuth = useAuthStore(s => s.init);
 
   useEffect(() => { setPersistenceError(!saveWorkspace(ws)); }, [ws]);
+  // Boot readiness (M15): the shell is interactive once ChaosDeck mounts.
+  useEffect(() => { window.dispatchEvent(new Event('xfactor:shell-interactive')); }, []);
+  // PWA update prompt (M5): surface, never force-reload mid-edit.
+  useEffect(() => {
+    const onUpdate = () => setSwUpdateReady(true);
+    window.addEventListener(SW_UPDATE_EVENT, onUpdate);
+    return () => window.removeEventListener(SW_UPDATE_EVENT, onUpdate);
+  }, []);
   useEffect(() => {
     applyM6Settings(m6Settings);
     const onSettings=(event:Event)=>setM6Settings((event as CustomEvent<M6Settings>).detail ?? loadM6Settings());
@@ -275,9 +287,9 @@ export default function ChaosDeck() {
   }, []);
 
   const selected = selectedIds[0];
-  const chosen = useMemo(() => ws.incidents.find(s => s.id === selected) ?? ws.incidents.find(i=>!i.archived), [ws.incidents, selected]);
-  const visibleIncidents=useMemo(()=>ws.incidents.filter(i=>!i.archived),[ws.incidents]);
-  const vaultAssets=useMemo(()=>ws.assets
+  const chosen = useMemo(() => liveIncidents(ws).find(s => s.id === selected) ?? liveIncidents(ws).find(i=>!i.archived), [ws, selected]);
+  const visibleIncidents=useMemo(()=>liveIncidents(ws).filter(i=>!i.archived),[ws]);
+  const vaultAssets=useMemo(()=>liveAssets(ws)
     .filter(asset=>asset.archived===vaultArchived)
     .filter(asset=>!vaultQuery||`${asset.name} ${asset.kind} ${asset.tags.join(' ')}`.toLowerCase().includes(vaultQuery.toLowerCase()))
     .filter(asset=>{
@@ -290,27 +302,78 @@ export default function ChaosDeck() {
       if(vaultCategory==='studio')return asset.source==='studio'||asset.kind==='studio';
       if(vaultCategory==='files')return asset.source==='file';
       return true;
-    }),[ws.assets,vaultArchived,vaultQuery,vaultCategory]);
+    }),[ws,vaultArchived,vaultQuery,vaultCategory]);
   // Spatial display mode is an OS-level presentation state. Incident layouts remain scoped separately.
   const plasma = usePlasmaMode('global');
 
-  function patch(recipe:(draft:WorkspaceState)=>WorkspaceState) { setWs(prev => normalizeWorkspace({...recipe(prev),updatedAt:Date.now()}) ?? prev); }
+  function patch(recipe:(draft:WorkspaceState)=>WorkspaceState) {
+    setWs(prev => {
+      const next = normalizeWorkspace({...recipe(prev),updatedAt:Date.now()}) ?? prev;
+      // Permanent removals (Trash purge, permanent delete) release their
+      // Vault blobs; soft-deletes keep the asset row, so blobs survive.
+      const nextBlobKeys = new Set(next.assets.flatMap(a => a.blobKey ? [a.blobKey] : []));
+      for (const asset of prev.assets) {
+        if (asset.blobKey && !nextBlobKeys.has(asset.blobKey)) void deleteAssetBlob(asset.blobKey).catch(() => undefined);
+      }
+      return next;
+    });
+  }
   function record(label:string,type='system',incidentId?:string){patch(p=>({...p,activity:[event(type,label,incidentId),...p.activity]}));}
+  /** Shared destructive-action gate (M1): honors confirmDeletes everywhere. */
+  function requestDestructive(request:{title:string;body:string;confirmLabel:string;onConfirm:()=>void}) {
+    if (m6Settings.confirmDeletes) setConfirmRequest(request);
+    else request.onConfirm();
+  }
+  /** 8-second undo toast (M1); restore returns the entity in place. */
+  function showUndo(label:string,onUndo:()=>void) {
+    if (undoTimer.current) window.clearTimeout(undoTimer.current);
+    setUndoToast({label,onUndo});
+    undoTimer.current = window.setTimeout(()=>setUndoToast(null),8000);
+  }
+  function dismissUndo() {
+    if (undoTimer.current) window.clearTimeout(undoTimer.current);
+    setUndoToast(null);
+  }
   function selectIncident(id:string, additive=false) {
     setSelectedIds(prev => additive ? (prev.includes(id) ? prev.filter(x=>x!==id) : [id,...prev]) : [id]);
     patch(p => ({...p, selectedIncidentId:id}));
   }
   function pointerDown(e:React.PointerEvent,id:string) {
     const floor = floorRef.current; if (!floor) return;
-    drag.current = {id,ox:e.clientX,oy:e.clientY,rect:floor.getBoundingClientRect()};
+    const floorRect = floor.getBoundingClientRect();
+    const cardRect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const start = ws.positions[id] ?? {x:20,y:20,rotation:0};
+    const bounds = rotatedCardBoundsPct(cardRect.width, cardRect.height, floorRect.width, floorRect.height, start.rotation);
+    // Transient drag (M3): moves update preview state only; the
+    // workspace commits exactly once, on release.
+    dragSession.current = createDragSession({
+      id,
+      startClientX: e.clientX,
+      startClientY: e.clientY,
+      startPosition: start,
+      floorWidthPx: floorRect.width,
+      floorHeightPx: floorRect.height,
+      bounds,
+      onCommit: (commitId, position) => patch(p => ({...p,positions:{...p.positions,[commitId]:{...(p.positions[commitId]??{x:20,y:20,rotation:0}),x:position.x,y:position.y}}})),
+    });
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     selectIncident(id,e.shiftKey);
   }
   function pointerMove(e:React.PointerEvent) {
-    const d = drag.current; if (!d) return;
-    const dx=((e.clientX-d.ox)/d.rect.width)*100, dy=((e.clientY-d.oy)/d.rect.height)*100;
-    d.ox=e.clientX; d.oy=e.clientY;
-    patch(p => ({...p,positions:{...p.positions,[d.id]:{...(p.positions[d.id]??{x:20,y:20,rotation:0}),x:Math.max(0,Math.min(82,(p.positions[d.id]?.x??20)+dx)),y:Math.max(0,Math.min(80,(p.positions[d.id]?.y??20)+dy))}}}));
+    const session = dragSession.current; if (!session) return;
+    const preview = session.move(e.clientX, e.clientY);
+    setDragPreview({id:session.id,x:preview.x,y:preview.y});
+  }
+  function pointerUp() {
+    const session = dragSession.current; if (!session) return;
+    session.end();
+    dragSession.current = null;
+    setDragPreview(null);
+  }
+  function pointerCancel() {
+    dragSession.current?.cancel();
+    dragSession.current = null;
+    setDragPreview(null);
   }
   function scatter() {
     patch(p => ({...p, positions:Object.fromEntries(visibleIncidents.map((s,i)=>[s.id,{x:4+Math.random()*72,y:4+Math.random()*68,rotation:-5+Math.random()*10+i*.12}])), activity:[event('layout','RIOT MODE scattered the Floor'),...p.activity]}));
@@ -327,7 +390,15 @@ export default function ChaosDeck() {
     const layout=ws.savedLayouts.find(l=>l.id===id); if(!layout)return;
     patch(p=>({...p,positions:clonePositions(layout.positions),activity:[event('layout',`Restored ${layout.name}`),...p.activity]}));
   }
-  function deleteLayout(id:string){patch(p=>({...p,savedLayouts:p.savedLayouts.filter(l=>l.id!==id)}));}
+  function deleteLayout(id:string){
+    const layout=ws.savedLayouts.find(l=>l.id===id); if(!layout)return;
+    requestDestructive({
+      title:'FORGET THIS LAYOUT?',
+      body:`${layout.name} moves to Trash for 30 days. Undo restores it, and its Tape entry can restore it later.`,
+      confirmLabel:'MOVE TO TRASH',
+      onConfirm:()=>{ patch(p=>softDeleteEntity(p,'layout',id)); showUndo(`DELETED ${layout.name}`,()=>patch(p=>restoreEntity(p,'layout',id))); },
+    });
+  }
   function addIncident(name?:string) {
     const incident=newIncident(name);
     patch(p=>({...p,incidents:[...p.incidents,incident],positions:{...p.positions,[incident.id]:{x:34,y:24,rotation:-1.4}},selectedIncidentId:incident.id,activity:[event('incident',`Created ${incident.name}`,incident.id),...p.activity]}));
@@ -336,16 +407,38 @@ export default function ChaosDeck() {
   function markDirty(id:string){ dirtyRef.current.set(id, Date.now()); }
   function updateIncident(id:string, changes:Partial<Incident>) {
     markDirty(id);
-    patch(p=>({...p,incidents:p.incidents.map(i=>i.id===id?{...i,...changes,updatedAt:Date.now()}:i),activity:[event('incident','Updated incident',id),...p.activity]}));
+    // Commits only (M2): fields call this on blur/Enter/debounce, and
+    // repeated edits coalesce into one Tape event per editing session.
+    patch(p=>({...p,incidents:p.incidents.map(i=>i.id===id?{...i,...changes,updatedAt:Date.now()}:i),activity:appendCoalescedIncidentEdit(p.activity,id)}));
   }
   function archiveIncident(id:string) {
     patch(p=>({...p,incidents:p.incidents.map(i=>i.id===id?{...i,archived:true,updatedAt:Date.now()}:i),selectedIncidentId:p.selectedIncidentId===id?undefined:p.selectedIncidentId,activity:[event('incident','Archived incident',id),...p.activity]}));
     setSelectedIds(prev=>prev.filter(x=>x!==id));
   }
   function removeIncident(id:string) {
-    removeSpatialOffsetsFor(id);
-    patch(p=>withTombstone({...p,incidents:p.incidents.filter(i=>i.id!==id).map(i=>({...i,relatedIncidentIds:i.relatedIncidentIds.filter(r=>r!==id)})),positions:Object.fromEntries(Object.entries(p.positions).filter(([k])=>k!==id)),signals:p.signals.map(s=>s.incidentId===id?{...s,incidentId:undefined,updatedAt:Date.now()}:s),assets:p.assets.map(a=>a.incidentId===id?{...a,incidentId:undefined,updatedAt:Date.now()}:a),selectedIncidentId:p.selectedIncidentId===id?undefined:p.selectedIncidentId,activity:[event('incident','Permanently removed an incident'),...p.activity]},'incident',id));
-    setSelectedIds(prev=>prev.filter(x=>x!==id));
+    const incident=ws.incidents.find(i=>i.id===id); if(!incident)return;
+    requestDestructive({
+      title:'DELETE THIS INCIDENT?',
+      body:`${incident.name} moves to Trash for 30 days with its position, relations, pile membership, signals, and assets intact. Undo restores it in place; after 30 days it is permanently removed.`,
+      confirmLabel:'MOVE TO TRASH',
+      onConfirm:()=>{
+        patch(p=>softDeleteEntity(p,'incident',id));
+        setSelectedIds(prev=>prev.filter(x=>x!==id));
+        showUndo(`DELETED ${incident.name}`,()=>patch(p=>restoreEntity(p,'incident',id)));
+      },
+    });
+  }
+  function deleteSignal(signal:Signal) {
+    requestDestructive({
+      title:'DELETE THIS SIGNAL?',
+      body:'The signal moves to Trash for 30 days. Undo restores it, and its Tape entry can restore it later.',
+      confirmLabel:'MOVE TO TRASH',
+      onConfirm:()=>{ patch(p=>softDeleteEntity(p,'signal',signal.id)); showUndo('DELETED SIGNAL',()=>patch(p=>restoreEntity(p,'signal',signal.id))); },
+    });
+  }
+  function restoreFromTape(kind:'incident'|'pile'|'signal'|'asset'|'layout',id:string) {
+    patch(p=>restoreEntity(p,kind,id));
+    setNotice('RESTORED FROM TRASH');
   }
   function addCapture(type:SignalType='spark',textOverride?:string) {
     const text=(textOverride??capture).trim(); if(!text)return;
@@ -365,7 +458,15 @@ export default function ChaosDeck() {
     setView('piles');
   }
   function togglePile(id:string) { patch(p=>({...p,piles:p.piles.map(x=>x.id===id?{...x,collapsed:!x.collapsed}:x)})); }
-  function removePile(id:string) { removeSpatialOffsetsFor(id); patch(p=>withTombstone({...p,piles:p.piles.filter(x=>x.id!==id),incidents:p.incidents.map(i=>({...i,pileIds:i.pileIds.filter(x=>x!==id)})),activity:[event('pile','Removed pile'),...p.activity]},'pile',id)); }
+  function removePile(id:string) {
+    const pile=ws.piles.find(p=>p.id===id); if(!pile)return;
+    requestDestructive({
+      title:'REMOVE THIS PILE?',
+      body:`${pile.name} moves to Trash for 30 days. Its incidents keep their membership, so undo restores the pile exactly.`,
+      confirmLabel:'MOVE TO TRASH',
+      onConfirm:()=>{ patch(p=>softDeleteEntity(p,'pile',id)); showUndo(`DELETED ${pile.name}`,()=>patch(p=>restoreEntity(p,'pile',id))); },
+    });
+  }
   function toggleIncidentPile(incidentId:string,pileId:string){patch(p=>({...p,incidents:p.incidents.map(i=>i.id===incidentId?{...i,pileIds:i.pileIds.includes(pileId)?i.pileIds.filter(x=>x!==pileId):[...i.pileIds,pileId],updatedAt:Date.now()}:i)}));}
   function addAssetDraft() {
     const name=assetDraft.trim(); if(!name)return;
@@ -386,7 +487,14 @@ export default function ChaosDeck() {
     }
     if(fileRef.current)fileRef.current.value='';
   }
-  async function deleteAsset(asset:Asset){if(asset.blobKey)try{await deleteAssetBlob(asset.blobKey)}catch{/* metadata removal still works */}removeSpatialOffsetsFor(asset.id);patch(p=>withTombstone({...p,assets:p.assets.filter(a=>a.id!==asset.id),activity:[event('asset',`Removed ${asset.name}`,asset.incidentId),...p.activity]},'asset',asset.id));}
+  function deleteAsset(asset:Asset){
+    requestDestructive({
+      title:'DELETE THIS ASSET?',
+      body:`${asset.name} moves to Trash for 30 days${asset.blobKey?' with its Vault file kept':''}. Undo restores it; permanent removal after 30 days deletes the file too.`,
+      confirmLabel:'MOVE TO TRASH',
+      onConfirm:()=>{ patch(p=>softDeleteEntity(p,'asset',asset.id)); showUndo(`DELETED ${asset.name}`,()=>patch(p=>restoreEntity(p,'asset',asset.id))); },
+    });
+  }
   async function exportBackup(){
     try{
       const result=await buildBackup(ws,BUILD_VERSION);
@@ -407,29 +515,48 @@ export default function ChaosDeck() {
     try{
       const parsed=parseBackup(await file.text());
       if(!parsed.ok){ setNotice(`BACKUP REJECTED — ${parsed.error.toUpperCase()}`); return; }
-      setImportPreview({backup:parsed.backup,preview:parsed.preview});
+      // Import-replace is a destructive site (M1): with confirmDeletes
+      // on, the preview is the confirm step; with it off, the restore
+      // proceeds and the undo toast + pre-import snapshot protect it.
+      if (m6Settings.confirmDeletes) setImportPreview({backup:parsed.backup,preview:parsed.preview});
+      else await runImport(parsed.backup);
     }catch(err){ console.error(err); setNotice('BACKUP REJECTED — COULD NOT READ THAT FILE'); }
     finally{ if(importRef.current)importRef.current.value=''; }
   }
-  async function confirmImport(){
-    if(!importPreview)return;
+  async function runImport(backup:FullBackup){
     try{
-      const restored=await applyBackup(importPreview.backup,ws);
+      // Capture a full undo copy before replacing anything; if the
+      // current Vault is over the backup cap, the pre-import snapshot
+      // inside applyBackup remains the recovery path.
+      const undoCopy = await buildBackup(ws,BUILD_VERSION).catch(()=>null);
+      const restored=await applyBackup(backup,ws);
       setImportPreview(null);
       setWs(restored);
       setSelectedIds(restored.selectedIncidentId?[restored.selectedIncidentId]:[]);
       setNotice('WORKSPACE RESTORED — PRE-IMPORT SNAPSHOT SAVED');
+      if (undoCopy?.ok) {
+        const undoBackup = undoCopy.backup;
+        showUndo('WORKSPACE REPLACED BY BACKUP',()=>{ void applyBackup(undoBackup,restored).then(previous=>{ setWs(previous); setSelectedIds(previous.selectedIncidentId?[previous.selectedIncidentId]:[]); setNotice('IMPORT UNDONE — PREVIOUS WORKSPACE RESTORED'); }).catch(()=>setNotice('IMPORT UNDO FAILED — PRE-IMPORT SNAPSHOT KEPT')); });
+      }
     }catch(err){ console.error(err); setNotice(`RESTORE FAILED — ${assetStoreErrorMessage(err)}`); }
+  }
+  async function confirmImport(){
+    if(!importPreview)return;
+    await runImport(importPreview.backup);
   }
   function toggleRelation(a:string,b:string){if(a===b)return;patch(p=>({...p,incidents:p.incidents.map(i=>{if(i.id!==a&&i.id!==b)return i;const other=i.id===a?b:a;return {...i,relatedIncidentIds:i.relatedIncidentIds.includes(other)?i.relatedIncidentIds.filter(x=>x!==other):[...i.relatedIncidentIds,other],updatedAt:Date.now()};}),activity:[event('relation','Changed incident relation',a),...p.activity]}));}
 
+  function exportActivity(){
+    downloadText(`xfactor-os-activity-${new Date().toISOString().slice(0,10)}.json`,JSON.stringify({exportedAt:new Date().toISOString(),product:'xFactor.OS',count:ws.activity.length,activity:ws.activity},null,2));
+    setNotice('ACTIVITY EXPORTED — TAPE HISTORY ARCHIVED TO FILE');
+  }
   const entityResults = useMemo(() => {
     const q=paletteQuery.trim().toLowerCase(); if(q.length<2)return [];
-    const incidents=ws.incidents.filter(i=>`${i.name} ${i.kind} ${i.tags.join(' ')} ${i.description}`.toLowerCase().includes(q)).slice(0,5).map(i=>({id:i.id,label:i.name,kind:'INCIDENT' as const}));
-    const signals=ws.signals.filter(i=>i.text.toLowerCase().includes(q)).slice(0,4).map(i=>({id:i.id,label:i.text,kind:'SIGNAL' as const,incidentId:i.incidentId}));
-    const assets=ws.assets.filter(i=>`${i.name} ${i.tags.join(' ')}`.toLowerCase().includes(q)).slice(0,4).map(i=>({id:i.id,label:i.name,kind:'ASSET' as const,incidentId:i.incidentId}));
+    const incidents=liveIncidents(ws).filter(i=>`${i.name} ${i.kind} ${i.tags.join(' ')} ${i.description}`.toLowerCase().includes(q)).slice(0,5).map(i=>({id:i.id,label:i.name,kind:'INCIDENT' as const}));
+    const signals=liveSignals(ws).filter(i=>i.text.toLowerCase().includes(q)).slice(0,4).map(i=>({id:i.id,label:i.text,kind:'SIGNAL' as const,incidentId:i.incidentId}));
+    const assets=liveAssets(ws).filter(i=>`${i.name} ${i.tags.join(' ')}`.toLowerCase().includes(q)).slice(0,4).map(i=>({id:i.id,label:i.name,kind:'ASSET' as const,incidentId:i.incidentId}));
     return [...incidents,...signals,...assets];
-  },[paletteQuery,ws.incidents,ws.signals,ws.assets]);
+  },[paletteQuery,ws]);
   function openEntity(result:{id:string;kind:'INCIDENT'|'SIGNAL'|'ASSET';incidentId?:string}) { setPalette(false); if(result.kind==='INCIDENT'){selectIncident(result.id);setView('deck');return;} if(result.incidentId) selectIncident(result.incidentId); setView(result.kind==='SIGNAL'?'signal':'vault'); }
   function command(label:string) {
     setPalette(false);
@@ -480,7 +607,7 @@ export default function ChaosDeck() {
     .map(group=>({group,items:commands.filter(command=>command.hint===group)}))
     .filter(section=>section.items.length);
 
-  if (studio) return <div className={`xf-studio-shell ${plasma.mode==='plasma'?'xf-plasma-mode':plasma.mode==='matter'?'xf-matter-mode':''} ${plasma.transitioning?'xf-spatial-transition':''}`}>{plasma.transitioning&&<div className="xf-spatial-transition-mask"><b>RECASTING MATERIAL</b><span>{plasma.mode.toUpperCase()} → {(plasma.targetMode??plasma.mode).toUpperCase()}</span><small>DIRECT MATERIAL RECAST · CONTENT STAYS LIVE</small></div>}<button className="xf-studio-exit" onClick={()=>setStudio(false)}><X size={15}/> EXIT LAB</button><Suspense fallback={<DeferredRoom label="DESIGN LAB"/>}><Studio active plasma={plasma} onBundle={(firstId,secondId)=>linkBundle('studio',firstId,secondId)} bundleLabel={id=>bundleBadge(ws,'studio',id)}/></Suspense></div>;
+  if (studio) return <div className={`xf-studio-shell ${plasma.mode==='plasma'?'xf-plasma-mode':plasma.mode==='matter'?'xf-matter-mode':''} ${plasma.transitioning?'xf-spatial-transition':''}`}>{plasma.transitioning&&<div className="xf-spatial-transition-mask"><b>RECASTING MATERIAL</b><span>{plasma.mode.toUpperCase()} → {(plasma.targetMode??plasma.mode).toUpperCase()}</span><small>DIRECT MATERIAL RECAST · CONTENT STAYS LIVE</small></div>}<button className="xf-studio-exit" onClick={()=>setStudio(false)}><X size={15}/> EXIT LAB</button><LazyRoom label="DESIGN LAB" load={() => import('../modules/studio')} fallback={<DeferredRoom label="DESIGN LAB"/>}>{Studio=><Studio active plasma={plasma} onBundle={(firstId,secondId)=>linkBundle('studio',firstId,secondId)} bundleLabel={id=>bundleBadge(ws,'studio',id)}/>}</LazyRoom></div>;
 
   return <div className={`xf-root ${plasma.mode === 'plasma' ? `xf-plasma-mode plasma-${plasma.look}` : plasma.mode === 'matter' ? `xf-matter-mode matter-${plasma.look}` : ''} ${plasma.transitioning ? 'xf-spatial-transition' : ''}`}>
     <div className="xf-noise"/><div className="xf-scan"/>{plasma.transitioning&&<div className="xf-spatial-transition-mask"><b>RECASTING MATERIAL</b><span>{plasma.mode.toUpperCase()} → {(plasma.targetMode??plasma.mode).toUpperCase()}</span><small>DIRECT MATERIAL RECAST · CONTENT STAYS LIVE</small></div>}
@@ -488,14 +615,17 @@ export default function ChaosDeck() {
     {recovery&&<div className="xf-system-alert fatal" role="alert">A DAMAGED WORKSPACE WAS FOUND AND QUARANTINED BEFORE ANYTHING WAS OVERWRITTEN. YOUR ORIGINAL DATA IS PRESERVED{recovery.quarantineKey?` AT ${recovery.quarantineKey}`:' IN MEMORY FOR THIS SESSION'}. <button onClick={()=>downloadText('xfactor-os-quarantined-workspace.json',recovery.raw)}>EXPORT QUARANTINED DATA</button> <button onClick={attemptQuarantineRestore}>ATTEMPT RESTORE</button> <button onClick={()=>{dismissQuarantine(recovery.quarantineKey);setRecovery(undefined);}}>DISMISS</button></div>}
     {syncConflict&&<div className="xf-system-alert" role="alert">REMOTE CHANGED SINCE YOU LOADED — ANOTHER SESSION SAVED NEWER WORK{syncConflict.remote?` (${syncConflict.remote.incidents.length} INCIDENTS, ${syncConflict.remote.assets.length} ASSETS REMOTE VS ${ws.incidents.length} / ${ws.assets.length} HERE)`:''}. NOTHING HAS BEEN OVERWRITTEN. <button onClick={()=>resolveConflict('keep-mine')}>KEEP MINE</button> <button onClick={()=>resolveConflict('take-remote')}>TAKE REMOTE</button> <button onClick={()=>resolveConflict('merge')}>MERGE</button></div>}
     {cloudError&&<div className="xf-system-alert">CLOUD SYNC IS OFFLINE — LOCAL WORK CONTINUES SAFELY.</div>}
+    {swUpdateReady&&<div className="xf-system-alert" role="status">NEW VERSION READY — RELOAD WHEN YOU ARE BETWEEN EDITS. NOTHING RELOADS ON ITS OWN. <button onClick={applySwUpdate}>RELOAD NOW</button> <button onClick={()=>setSwUpdateReady(false)}>LATER</button></div>}
     {notice&&<div className="xf-toast">{notice}</div>}
+    {undoToast&&<div className="xf-toast xf-undo-toast" role="status"><span>{undoToast.label}</span><button onClick={()=>{const undo=undoToast.onUndo;dismissUndo();undo();}}>UNDO</button><button aria-label="Dismiss" onClick={dismissUndo}><X size={12}/></button></div>}
+    {confirmRequest&&<div className="xf-palette-backdrop" onMouseDown={()=>setConfirmRequest(null)}><div className="xf-palette" role="alertdialog" aria-label={confirmRequest.title} onMouseDown={e=>e.stopPropagation()}><div className="palette-divider">{confirmRequest.title}</div><p>{confirmRequest.body}</p><div><button onClick={()=>{const action=confirmRequest.onConfirm;setConfirmRequest(null);action();}}>{confirmRequest.confirmLabel}</button> <button onClick={()=>setConfirmRequest(null)}>CANCEL</button></div></div></div>}
     <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={e=>void importBackup(e.target.files?.[0])}/>
     <input ref={fileRef} type="file" multiple hidden onChange={e=>void ingestFiles(e.target.files)}/>
     <header className="xf-topbar">
       <div className="xf-brand"><img src="/xfactor-m6-icon.png"/><div><b>xFACTOR.OS</b><span>// CONTROLLED CHAOS SYSTEM <i>v{BUILD_VERSION}</i></span></div></div>
       <div className="xf-top-status"><button title="Signal strength is a live activity pulse for captured thoughts. Open Signal." onClick={()=>setView('signal')}><Radio size={13}/> SIGNAL {signalStrength}%</button><button title="Recorded workspace events. Open Tape for the full history." onClick={()=>setView('tape')}><Activity size={13}/> {ws.activity.length} EVENTS</button><button className="hot" title="Incidents above 80 heat. Open the Floor to inspect them." onClick={()=>setView('deck')}><Flame size={13}/> {visibleIncidents.filter(i=>i.heat>80).length} HOT</button></div>
       <div className="xf-spatial-zone"><small>SPATIAL ORGANIZER</small><GlobalSpatialToggle plasma={plasma}/></div>
-      <button className="xf-account-btn" onClick={()=>setAccount(true)}>{authUser?authUser.email?.split('@')[0]:'LOCAL'}<span>{authUser?'SYNCED':supabaseConfigured?'SIGN IN':'OFFLINE'}</span></button>
+      <button className="xf-account-btn" onClick={()=>setAccount(true)}>{authUser?authUser.email?.split('@')[0]:'LOCAL'}<span>{authUser?'SYNCED':supabaseConfigured?'SIGN IN':'LOCAL'}</span></button>
       <button className="xf-command" onClick={()=>setPalette(true)}><Command size={14}/> COMMAND <kbd>CTRL K</kbd></button>
     </header>
 
@@ -509,7 +639,7 @@ export default function ChaosDeck() {
       <div className="rail-dev-label">SUITE</div>
       <button className={`rail-x ${view==='fabrix'?'active':''}`} title="fabriX Hub, products, projects, artifacts and workflows." onClick={()=>setView('fabrix')}><Link2/><small>fabriX</small></button>
       <div className="rail-dev-label">DEV</div>
-      <button className={`rail-x ${view==='files'?'active':''}`} title="Experimental local file explorer." onClick={()=>setView('files')}><FolderTree/><small>FILES</small></button>
+      <button className={`rail-x ${view==='files'?'active':''}`} title={isTauri()?'Experimental local file explorer.':'Files: desktop capability — the web build shows what the Windows app unlocks.'} onClick={()=>setView('files')}><FolderTree/><small>FILES</small>{!isTauri()&&<em className="rail-desktop-badge">DESKTOP</em>}</button>
       <button className={`rail-x ${view==='browser'?'active':''}`} title="Research browser, bookmarks, capture, and Vault tools." onClick={()=>setView('browser')}><Globe2/><small>BROWSER</small></button>
       <button className="rail-x" title="Design Lab projects and creative tools." onClick={()=>setStudio(true)}><Hammer/><small>LAB</small></button>
       <button className={`rail-x ${view==='terminal'?'active':''}`} title="Project Cockpit: code, preview, terminal, Git, search, and problems." onClick={()=>setView('terminal')}><TerminalSquare/><small>BUILD</small></button>
@@ -522,60 +652,60 @@ export default function ChaosDeck() {
           <div className="xf-section-head"><div><span className="kicker">THE FLOOR //</span><h1>EVERYTHING, EVERYWHERE.</h1><p>The studio after an explosion — except every piece knows exactly where it belongs.</p></div>
             <div className="xf-floor-actions"><button onClick={saveLayout}><Save size={14}/> SAVE DAMAGE</button><button onClick={organize}><Layers3 size={14}/> STACK IT</button><button onClick={scatter}><Shuffle size={14}/> RIOT MODE</button><button className="pink" onClick={()=>addIncident()}><Plus size={14}/> THROW SOMETHING IN</button></div>
           </div>
-          {ws.savedLayouts.length>0 && <div className="xf-layout-strip"><span>SAVED DAMAGE:</span>{ws.savedLayouts.slice(0,8).map(l=><div className="saved-layout" key={l.id}><button onClick={()=>restoreLayout(l.id)}>{l.name}</button><button title="Forget layout" onClick={()=>deleteLayout(l.id)}><X size={10}/></button></div>)}</div>}
-          <div className="xf-floor" ref={floorRef} onPointerMove={pointerMove} onPointerUp={()=>drag.current=null} onPointerCancel={()=>drag.current=null}>
+          {liveLayouts(ws).length>0 && <div className="xf-layout-strip"><span>SAVED DAMAGE:</span>{liveLayouts(ws).slice(0,8).map(l=><div className="saved-layout" key={l.id}><button onClick={()=>restoreLayout(l.id)}>{l.name}</button><button title="Forget layout" onClick={()=>deleteLayout(l.id)}><X size={10}/></button></div>)}</div>}
+          <div className="xf-floor" ref={floorRef} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}>
             <div className="tape tape-a">DO NOT CLEAN THIS UP</div><div className="tape tape-b">SYSTEM ≠ ORDER</div>
             {visibleIncidents.length===0 && <div className="xf-first-run"><span>FIRST IMPACT //</span><h2>YOUR FLOOR IS EMPTY.</h2><p>Throw in a project, obsession, experiment, or problem. It becomes an Incident you can drag, pile, capture into, and tear apart without losing the underlying structure.</p><button onClick={()=>addIncident()}><Plus size={14}/> THROW IN YOUR FIRST INCIDENT</button><small>HOTWIRE captures thoughts instantly. CTRL/CMD + K opens the Command Deck.</small></div>}
-            {visibleIncidents.map(s=>{const pos=ws.positions[s.id]??{x:20,y:20,rotation:0};const tasks=ws.signals.filter(sig=>sig.incidentId===s.id&&sig.type==='task');const open=tasks.filter(t=>!t.done).length;const done=tasks.filter(t=>t.done).length;const bundle=bundleBadge(ws,'incident',s.id);return <SpatialSurface as="article" group="floor-incidents" spatialId={s.id} spatialDraggable={plasma.active} onSpatialJoin={other=>linkBundle('incident',s.id,other)} key={s.id} className={`xf-shard ${selectedIds.includes(s.id)?'selected':''} status-${s.status.toLowerCase()} priority-${s.priority.toLowerCase()}`} style={{left:`${pos.x}%`,top:`${pos.y}%`,transform:plasma.mode==='normal'?`rotate(${pos.rotation}deg)`:undefined}} onPointerDown={plasma.active?undefined:e=>pointerDown(e,s.id)}>
+            {visibleIncidents.map(s=>{const basePos=ws.positions[s.id]??{x:20,y:20,rotation:0};const pos=dragPreview?.id===s.id?{...basePos,x:dragPreview.x,y:dragPreview.y}:basePos;const tasks=liveSignals(ws).filter(sig=>sig.incidentId===s.id&&sig.type==='task');const open=tasks.filter(t=>!t.done).length;const done=tasks.filter(t=>t.done).length;const bundle=bundleBadge(ws,'incident',s.id);return <SpatialSurface as="article" group="floor-incidents" spatialId={s.id} spatialDraggable={plasma.active} onSpatialJoin={other=>linkBundle('incident',s.id,other)} key={s.id} className={`xf-shard ${selectedIds.includes(s.id)?'selected':''} ${dragPreview?.id===s.id?'dragging':''} status-${s.status.toLowerCase()} priority-${s.priority.toLowerCase()}`} style={{left:`${pos.x}%`,top:`${pos.y}%`,transform:plasma.mode==='normal'?`rotate(${pos.rotation}deg)`:undefined}} onPointerDown={plasma.active?undefined:e=>pointerDown(e,s.id)}>
               {bundle&&<span className="spatial-bundle-badge" style={{'--bundle-color':bundle.color} as React.CSSProperties}>{bundle.name}</span>}<div className="shard-pin"/><div className="shard-top"><span>{s.kind}</span><Grip size={15}/></div><h2>{s.name}</h2><p>{s.tagline}</p><div className="shard-meter"><i style={{width:`${s.heat}%`}}/></div><footer><b>{s.status}</b><span>{open} OPEN</span><span>{done} DONE</span>{s.pileIds.length>0&&<span>{s.pileIds.length} PILE</span>}</footer>
             </SpatialSurface>})}
             <svg className="xf-scribble" viewBox="0 0 1000 600" preserveAspectRatio="none"><path d="M74 380 C190 250 248 520 420 365 S690 210 895 360"/><path d="M520 80 C580 170 480 230 640 270"/></svg>
           </div>
         </section>
-        <section className="xf-lower-grid"><Blackbox chosen={chosen} ws={ws} onChange={updateIncident} onArchive={archiveIncident} onDelete={removeIncident} onSignal={updateSignal} onAddSignal={(type,text)=>addCapture(type,text)} onToggleRelation={toggleRelation}/><SignalMini ws={ws}/></section>
+        <section className="xf-lower-grid"><Blackbox key={chosen?.id ?? 'none'} chosen={chosen} ws={ws} onChange={updateIncident} onEditDirty={markDirty} onArchive={archiveIncident} onDelete={removeIncident} onSignal={updateSignal} onAddSignal={(type,text)=>addCapture(type,text)} onToggleRelation={toggleRelation}/><SignalMini ws={ws}/></section>
       </>}
 
       {view==='piles' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">PILES //</span><h1>ORGANIZED DISORGANIZATION.</h1><p>Collections can overlap. Membership never replaces the underlying Incident.</p></div><button className="xf-big-action" onClick={createPileFromSelection}><FolderPlus size={15}/> PILE SELECTED ({selectedIds.length})</button></div>
-        <div className="pile-grid">{ws.piles.length===0?<Empty label="NO PILES YET" detail="Shift-click multiple incidents on The Floor, then pile them together."/>:ws.piles.map(p=><SpatialSurface as="article" group="pile-cards" spatialId={p.id} spatialDraggable={plasma.active} className="pile-card" key={p.id}><div className="pile-stamp">{p.stamp}</div><div className="pile-head"><h2 contentEditable suppressContentEditableWarning onBlur={e=>patch(w=>({...w,piles:w.piles.map(x=>x.id===p.id?{...x,name:e.currentTarget.textContent||x.name}:x)}))}>{p.name}</h2><button onClick={()=>removePile(p.id)}><Trash2 size={13}/></button></div><div className="pile-count">{ws.incidents.filter(i=>i.pileIds.includes(p.id)&&!i.archived).length} INCIDENTS</div><button className="pile-toggle" onClick={()=>togglePile(p.id)}>{p.collapsed?'EXPLODE PILE':'COLLAPSE PILE'}</button>{!p.collapsed&&<div className="pile-members">{ws.incidents.filter(i=>i.pileIds.includes(p.id)&&!i.archived).map(i=><div className="pile-member" key={i.id}><button onClick={()=>{selectIncident(i.id);setView('deck')}}>{i.name}</button><button title="Remove from pile" onClick={()=>toggleIncidentPile(i.id,p.id)}><FolderMinus size={12}/></button></div>)}</div>}</SpatialSurface>)}</div>
+        <div className="pile-grid">{livePiles(ws).length===0?<Empty label="NO PILES YET" detail="Shift-click multiple incidents on The Floor, then pile them together."/>:livePiles(ws).map(p=><SpatialSurface as="article" group="pile-cards" spatialId={p.id} spatialDraggable={plasma.active} className="pile-card" key={p.id}><div className="pile-stamp">{p.stamp}</div><div className="pile-head"><h2 contentEditable suppressContentEditableWarning onBlur={e=>patch(w=>({...w,piles:w.piles.map(x=>x.id===p.id?{...x,name:e.currentTarget.textContent||x.name}:x)}))}>{p.name}</h2><button onClick={()=>removePile(p.id)}><Trash2 size={13}/></button></div><div className="pile-count">{liveIncidents(ws).filter(i=>i.pileIds.includes(p.id)&&!i.archived).length} INCIDENTS</div><button className="pile-toggle" onClick={()=>togglePile(p.id)}>{p.collapsed?'EXPLODE PILE':'COLLAPSE PILE'}</button>{!p.collapsed&&<div className="pile-members">{liveIncidents(ws).filter(i=>i.pileIds.includes(p.id)&&!i.archived).map(i=><div className="pile-member" key={i.id}><button onClick={()=>{selectIncident(i.id);setView('deck')}}>{i.name}</button><button title="Remove from pile" onClick={()=>toggleIncidentPile(i.id,p.id)}><FolderMinus size={12}/></button></div>)}</div>}</SpatialSurface>)}</div>
       </section>}
 
       {view==='signal' && <PlasmaSignalWorkspace
-      signals={ws.signals}
+      signals={liveSignals(ws)}
       incidents={visibleIncidents}
       selectedIncidentId={chosen?.id}
       query={signalQuery}
       onQueryChange={setSignalQuery}
       onUpdate={updateSignal}
-      onDelete={signal=>{removeSpatialOffsetsFor(signal.id);patch(p=>withTombstone({...p,signals:p.signals.filter(x=>x.id!==signal.id),activity:[event('signal','Removed signal',signal.incidentId),...p.activity]},'signal',signal.id));}}
+      onDelete={deleteSignal}
       plasma={plasma}
       onBundle={(firstId,secondId)=>linkBundle('signal',firstId,secondId)}
     />}
 
 {view==='vault' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">BLACK VAULT //</span><h1>BURY IT WITH COORDINATES.</h1><p>Files, links, Design Lab documents, and references stay attached to the work that made them matter.</p></div><div className="xf-floor-actions"><button onClick={()=>fileRef.current?.click()}><Upload size={14}/> IMPORT FILES</button><button onClick={()=>setVaultArchived(v=>!v)}>{vaultArchived?<Eye size={14}/>:<EyeOff size={14}/>} {vaultArchived?'ACTIVE':'ARCHIVED'}</button></div></div><div className="vault-search"><Search size={14}/><input value={vaultQuery} onChange={e=>setVaultQuery(e.target.value)} placeholder="SEARCH THE VAULT..."/></div><div className="vault-categories" aria-label="Vault categories">{([
           ['all','ALL'],['browser','BROWSER'],['code','CODE + COMPONENTS'],['images','IMAGES'],['media','AUDIO + VIDEO'],['links','LINKS'],['studio','LAB'],['files','LOCAL FILES']
-        ] as Array<[VaultCategory,string]>).map(([value,label])=><button title={value==='browser'?'Bookmarks, offline pages, captured sites and browser assets':value==='code'?'Code, captured components and site-project captures':`Show ${label.toLowerCase()} in the Vault`} className={vaultCategory===value?'active':''} key={value} onClick={()=>setVaultCategory(value)}>{label}</button>)}</div><div className="vault-add"><Archive size={15}/><input value={assetDraft} onChange={e=>setAssetDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')addAssetDraft()}} placeholder="PASTE A URL OR NAME A REFERENCE..."/><button onClick={addAssetDraft}>VAULT IT</button></div><div className="vault-grid">{vaultAssets.length===0?<Empty label={vaultArchived?'NO ARCHIVED ASSETS':'VAULT IS EMPTY'} detail="Import files, paste a URL, capture browser material, or create something in Design Lab."/>:vaultAssets.map(a=><AssetCard key={a.id} spatial={plasma.active} onBundle={other=>linkBundle('asset',a.id,other)} asset={a} incidentName={ws.incidents.find(i=>i.id===a.incidentId)?.name} onPatch={changes=>{markDirty(a.id);patch(p=>({...p,assets:p.assets.map(x=>x.id===a.id?{...x,...changes,updatedAt:Date.now()}:x)}));}} onDelete={()=>void deleteAsset(a)} onStudio={()=>setStudio(true)}/>)}</div></section>}
+        ] as Array<[VaultCategory,string]>).map(([value,label])=><button title={value==='browser'?'Bookmarks, offline pages, captured sites and browser assets':value==='code'?'Code, captured components and site-project captures':`Show ${label.toLowerCase()} in the Vault`} className={vaultCategory===value?'active':''} key={value} onClick={()=>setVaultCategory(value)}>{label}</button>)}</div><div className="vault-add"><Archive size={15}/><input value={assetDraft} onChange={e=>setAssetDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')addAssetDraft()}} placeholder="PASTE A URL OR NAME A REFERENCE..."/><button onClick={addAssetDraft}>VAULT IT</button></div><div className="vault-grid">{vaultAssets.length===0?<Empty label={vaultArchived?'NO ARCHIVED ASSETS':'VAULT IS EMPTY'} detail="Import files, paste a URL, capture browser material, or create something in Design Lab."/>:vaultAssets.map(a=><AssetCard key={a.id} spatial={plasma.active} onBundle={other=>linkBundle('asset',a.id,other)} asset={a} incidentName={ws.incidents.find(i=>i.id===a.incidentId)?.name} onPatch={changes=>{markDirty(a.id);patch(p=>({...p,assets:p.assets.map(x=>x.id===a.id?{...x,...changes,updatedAt:Date.now()}:x)}));}} onDelete={()=>deleteAsset(a)} onStudio={()=>setStudio(true)}/>)}</div></section>}
 
-      {view==='tape' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">TAPE //</span><h1>THE MESS HAS A MEMORY.</h1><p>Append-only operational history. Nothing here controls the data; it tells you what happened to it.</p></div><div className="xf-floor-actions"><button onClick={()=>void exportBackup()}><Download size={14}/> BACKUP WORKSPACE</button><button onClick={()=>importRef.current?.click()}><Upload size={14}/> RESTORE BACKUP</button></div></div><div className="tape-ledger">{ws.activity.length===0?<Empty label="NO TAPE YET" detail="Your actions will start leaving a trail here."/>:ws.activity.map(a=><SpatialSurface as="article" group="tape-ledger" spatialId={a.id} spatialDraggable={plasma.active} key={a.id}><span>{relative(a.createdAt)} AGO</span><b>{a.type.toUpperCase()}</b><p>{a.label}</p><small>{a.incidentId?ws.incidents.find(i=>i.id===a.incidentId)?.name??'FORMER INCIDENT':'SYSTEM'}</small></SpatialSurface>)}</div></section>}
+      {view==='tape' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">TAPE //</span><h1>THE MESS HAS A MEMORY.</h1><p>Append-only operational history. Delete entries carry a Restore action while the item sits in Trash (30 days). Repeated incident edits coalesce into one entry per editing session.</p></div><div className="xf-floor-actions"><button onClick={exportActivity}><Download size={14}/> EXPORT ACTIVITY</button><button onClick={()=>void exportBackup()}><Download size={14}/> BACKUP WORKSPACE</button><button onClick={()=>importRef.current?.click()}><Upload size={14}/> RESTORE BACKUP</button></div></div><div className="tape-ledger">{ws.activity.length===0?<Empty label="NO TAPE YET" detail="Your actions will start leaving a trail here."/>:ws.activity.map(a=>{const restorable=a.entityKind&&a.entityId&&isEntityTrashed(ws,a.entityKind,a.entityId);return <SpatialSurface as="article" group="tape-ledger" spatialId={a.id} spatialDraggable={plasma.active} key={a.id}><span>{relative(a.createdAt)} AGO</span><b>{a.type.toUpperCase()}</b><p>{a.label}{a.editCount&&a.editCount>1?` ×${a.editCount} edits`:''}</p><small>{a.incidentId?ws.incidents.find(i=>i.id===a.incidentId)?.name??'FORMER INCIDENT':'SYSTEM'}</small>{restorable&&<button className="tape-restore" onClick={()=>restoreFromTape(a.entityKind!,a.entityId!)}><RotateCcw size={11}/> RESTORE FROM TRASH</button>}</SpatialSurface>})}</div></section>}
 
-      {view==='fabrix' && <Suspense fallback={<DeferredRoom label="FABRIX BRIDGE"/>}><FabrixSuiteRoom workspace={ws} currentIncident={chosen} onNotice={setNotice}/></Suspense>}
+      {view==='fabrix' && <LazyRoom label="FABRIX BRIDGE" load={() => import('./FabrixSuiteRoom')} fallback={<DeferredRoom label="FABRIX BRIDGE"/>}>{FabrixSuiteRoom=><FabrixSuiteRoom workspace={ws} currentIncident={chosen} onNotice={setNotice}/>}</LazyRoom>}
 
-      {view==='files' && <Suspense fallback={<DeferredRoom label="FILES"/>}><FileExplorerRoom/></Suspense>}
+      {view==='files' && <LazyRoom label="FILES" load={() => import('./FileExplorerRoom')} fallback={<DeferredRoom label="FILES"/>}>{FileExplorerRoom=><FileExplorerRoom/>}</LazyRoom>}
 
-      {view==='browser' && <Suspense fallback={<DeferredRoom label="BROWSER"/>}><BrowserRoom onVaultReference={(name,url,kind='link',tags=[])=>{const asset=newAsset(name,kind,url,chosen?.id,'reference');asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser reference vaulted',chosen?.id),...p.activity]}));setNotice('SAVED TO VAULT')}} onVaultBlob={async(name,blob,kind,tags=[])=>{const id=crypto.randomUUID(),blobKey='file-'+id;await putAssetBlob(blobKey,blob);const asset=newAsset(name,kind,undefined,chosen?.id,'file');asset.id=id;asset.blobKey=blobKey;asset.mime=blob.type;asset.size=blob.size;asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser capture vaulted',chosen?.id),...p.activity]}));setNotice('CAPTURE SAVED TO VAULT')}} onOpenVault={()=>setView('vault')}/></Suspense>}
+      {view==='browser' && <LazyRoom label="BROWSER" load={() => import('./BrowserRoom')} fallback={<DeferredRoom label="BROWSER"/>}>{BrowserRoom=><BrowserRoom onVaultReference={(name,url,kind='link',tags=[])=>{const asset=newAsset(name,kind,url,chosen?.id,'reference');asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser reference vaulted',chosen?.id),...p.activity]}));setNotice('SAVED TO VAULT')}} onVaultBlob={async(name,blob,kind,tags=[])=>{const id=crypto.randomUUID(),blobKey='file-'+id;await putAssetBlob(blobKey,blob);const asset=newAsset(name,kind,undefined,chosen?.id,'file');asset.id=id;asset.blobKey=blobKey;asset.mime=blob.type;asset.size=blob.size;asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser capture vaulted',chosen?.id),...p.activity]}));setNotice('CAPTURE SAVED TO VAULT')}} onOpenVault={()=>setView('vault')}/>}</LazyRoom>}
 
-      {view==='settings' && <Suspense fallback={<DeferredRoom label="SETTINGS"/>}><SettingsRoom/></Suspense>}
+      {view==='settings' && <LazyRoom label="SETTINGS" load={() => import('./SettingsRoom')} fallback={<DeferredRoom label="SETTINGS"/>}>{SettingsRoom=><SettingsRoom/>}</LazyRoom>}
 
-      {view==='terminal' && <section className="xf-page xf-terminal-page"><div className="xf-section-head"><div><span className="kicker">WORKBENCH //</span><h1>BUILD THE INCIDENT.</h1><p>Code, run, preview and debug without dropping the project context. The active Incident owns this Workbench; the shared runtime keeps the project and terminal in the same environment.</p></div></div><div className="dev-spatial-shell"><Suspense fallback={<DeferredRoom label="WORKBENCH"/>}><DeveloperWorkbench
+      {view==='terminal' && <section className="xf-page xf-terminal-page"><div className="xf-section-head"><div><span className="kicker">WORKBENCH //</span><h1>BUILD THE INCIDENT.</h1><p>Code, run, preview and debug without dropping the project context. The active Incident owns this Workbench; the shared runtime keeps the project and terminal in the same environment.</p></div></div><div className="dev-spatial-shell"><LazyRoom label="WORKBENCH" load={() => import('./DeveloperWorkbench')} fallback={<DeferredRoom label="WORKBENCH"/>}>{DeveloperWorkbench=><DeveloperWorkbench
   active
   projectId={chosen?.id}
   projectName={chosen?.name}
   projectStatus={chosen?.status}
   projectPriority={chosen?.priority}
   nextMove={chosen?.nextMove}
-  openSignals={chosen ? ws.signals.filter(signal => signal.incidentId === chosen.id && !signal.done).length : 0}
-  taskCount={chosen ? ws.signals.filter(signal => signal.incidentId === chosen.id && signal.type === 'task' && !signal.done).length : 0}
-  assetCount={chosen ? ws.assets.filter(asset => asset.incidentId === chosen.id && !asset.archived).length : 0}
-/></Suspense></div></section>}
+  openSignals={chosen ? liveSignals(ws).filter(signal => signal.incidentId === chosen.id && !signal.done).length : 0}
+  taskCount={chosen ? liveSignals(ws).filter(signal => signal.incidentId === chosen.id && signal.type === 'task' && !signal.done).length : 0}
+  assetCount={chosen ? liveAssets(ws).filter(asset => asset.incidentId === chosen.id && !asset.archived).length : 0}
+/>}</LazyRoom></div></section>}
     </main></SpatialRoomProvider>
 
     {m6Settings.commandFab&&<button className={`xf-command-fab ${palette?'active':''}`} title="Open the Command Deck (Ctrl/Cmd + K)" aria-label="Open Command Deck" onClick={()=>{setPalette(v=>!v);setPaletteQuery('')}}><Command size={22}/><span>{palette?'CLOSE':'COMMAND'}</span></button>}
@@ -589,24 +719,40 @@ export default function ChaosDeck() {
   </div>;
 }
 
-function Blackbox({chosen,ws,onChange,onArchive,onDelete,onSignal,onAddSignal,onToggleRelation}:{chosen?:Incident;ws:WorkspaceState;onChange:(id:string,c:Partial<Incident>)=>void;onArchive:(id:string)=>void;onDelete:(id:string)=>void;onSignal:(id:string,c:Partial<Signal>)=>void;onAddSignal:(type:SignalType,text:string)=>void;onToggleRelation:(a:string,b:string)=>void}) {
-  const [draft,setDraft]=useState('');
-  if(!chosen)return <SpatialSurface className="xf-blackbox" group="deck-lower"><Empty label="NO INCIDENT SELECTED" detail="Throw something onto the Floor."/></SpatialSurface>;
-  const signals=ws.signals.filter(s=>s.incidentId===chosen.id); const tasks=signals.filter(s=>s.type==='task');const open=tasks.filter(s=>!s.done).length;const done=tasks.filter(s=>s.done).length;const activity=ws.activity.filter(a=>a.incidentId===chosen.id).slice(0,6);
-  const next=chosen.nextMove||tasks.find(s=>!s.done)?.text||'Ship one thing that makes the project impossible to ignore.';
-  return <SpatialSurface className="xf-blackbox" group="deck-lower"><div className="panel-title"><Crosshair size={15}/> BLACKBOX // CURRENT INCIDENT <span>{chosen.status}</span></div><div className="incident-title"><div><input className="blackbox-kind" value={chosen.kind} onChange={e=>onChange(chosen.id,{kind:e.target.value})}/><input className="blackbox-name" value={chosen.name} onChange={e=>onChange(chosen.id,{name:e.target.value})}/></div><div className="blackbox-actions"><button title="Archive incident" onClick={()=>onArchive(chosen.id)}><Archive size={14}/></button><button title="Delete permanently" onClick={()=>{if(confirm(`Permanently delete ${chosen.name}? Signals and assets will be unassigned.`))onDelete(chosen.id)}}><Trash2 size={14}/></button></div></div>
-    <textarea className="blackbox-tagline" value={chosen.tagline} onChange={e=>onChange(chosen.id,{tagline:e.target.value})}/><textarea className="blackbox-description" value={chosen.description} onChange={e=>onChange(chosen.id,{description:e.target.value})} placeholder="WHAT IS THIS? WHY DOES IT EXIST?"/>
-    <div className="incident-stats"><div><b>{chosen.heat}%</b><span>HEAT</span></div><div><b>{open}</b><span>OPEN LOOPS</span></div><div><b>{done}</b><span>BODIES BURIED</span></div></div>
-    <div className="blackbox-controls"><label>STATUS<select value={chosen.status} onChange={e=>onChange(chosen.id,{status:e.target.value as IncidentStatus})}>{statusOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>PRIORITY<select value={chosen.priority} onChange={e=>onChange(chosen.id,{priority:e.target.value as IncidentPriority})}>{priorityOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>HEAT<input type="range" min="0" max="100" value={chosen.heat} onChange={e=>onChange(chosen.id,{heat:Number(e.target.value)})}/></label></div>
-    <div className="tag-editor"><SlidersHorizontal size={12}/><input value={chosen.tags.join(', ')} onChange={e=>onChange(chosen.id,{tags:e.target.value.split(',').map(t=>t.trim().replace(/^#/,'')).filter(Boolean).slice(0,30)})} placeholder="tags, comma, separated"/></div>
-    <div className="directive"><Zap size={16}/><div><small>NEXT VIOLENTLY OBVIOUS MOVE</small><input value={chosen.nextMove} onChange={e=>onChange(chosen.id,{nextMove:e.target.value})} placeholder={next}/></div></div>
-    <div className="blackbox-capture"><input value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&draft.trim()){onAddSignal('task',draft.trim());setDraft('')}}} placeholder="ADD AN OPEN LOOP..."/><button onClick={()=>{if(draft.trim()){onAddSignal('task',draft.trim());setDraft('')}}}><Plus size={12}/> LOOP</button></div>
-    {tasks.length>0&&<div className="blackbox-loops">{tasks.slice(0,6).map(t=><button className={t.done?'done':''} key={t.id} onClick={()=>onSignal(t.id,{done:!t.done})}>{t.done?<Check size={11}/>:<span/>}{t.text}</button>)}</div>}
-    <div className="blackbox-relations"><small>RELATED DAMAGE</small><div>{ws.incidents.filter(i=>i.id!==chosen.id&&!i.archived).slice(0,12).map(i=><button className={chosen.relatedIncidentIds.includes(i.id)?'active':''} key={i.id} onClick={()=>onToggleRelation(chosen.id,i.id)}><ArrowRightLeft size={10}/>{i.name}</button>)}</div></div>
-    {activity.length>0&&<div className="blackbox-tape">{activity.map(a=><span key={a.id}>{relative(a.createdAt)} AGO // {a.label}</span>)}</div>}</SpatialSurface>;
+function CommitInput({identity,value,onCommit,onDirty,className,placeholder}:{identity:string;value:string;onCommit:(value:string)=>void;onDirty?:()=>void;className?:string;placeholder?:string}) {
+  const field = useCommittedField(identity, value, onCommit, { onDirty });
+  return <input className={className} value={field.value} placeholder={placeholder} onChange={e=>field.setValue(e.target.value)} onBlur={field.commitNow} onKeyDown={e=>{if(e.key==='Enter')field.commitNow()}}/>;
 }
 
-function SignalMini({ws}:{ws:WorkspaceState}) { return <SpatialSurface className="xf-feed" group="deck-lower"><div className="panel-title"><Radio size={15}/> SIGNAL LEAK <span>{ws.signals.length} CAPTURES</span></div><div className="feed-list">{ws.signals.slice(0,8).map(c=><div className={`feed-item ${c.type}`} key={c.id}><i/><div><small>{c.type.toUpperCase()} // {relative(c.createdAt)} AGO</small><p>{c.text}</p></div></div>)}{ws.signals.length===0&&<Empty label="NO LEAK" detail="Hotwire is waiting."/>}</div></SpatialSurface>; }
+function CommitTextarea({identity,value,onCommit,onDirty,className,placeholder}:{identity:string;value:string;onCommit:(value:string)=>void;onDirty?:()=>void;className?:string;placeholder?:string}) {
+  const field = useCommittedField(identity, value, onCommit, { onDirty });
+  return <textarea className={className} value={field.value} placeholder={placeholder} onChange={e=>field.setValue(e.target.value)} onBlur={field.commitNow}/>;
+}
+
+function CommitRange({identity,value,onCommit,onDirty}:{identity:string;value:number;onCommit:(value:number)=>void;onDirty?:()=>void}) {
+  const field = useCommittedField(identity, String(value), next=>onCommit(Number(next)), { onDirty });
+  return <input type="range" min="0" max="100" value={field.value} onChange={e=>field.setValue(e.target.value)} onPointerUp={field.commitNow} onBlur={field.commitNow}/>;
+}
+
+function Blackbox({chosen,ws,onChange,onEditDirty,onArchive,onDelete,onSignal,onAddSignal,onToggleRelation}:{chosen?:Incident;ws:WorkspaceState;onChange:(id:string,c:Partial<Incident>)=>void;onEditDirty:(id:string)=>void;onArchive:(id:string)=>void;onDelete:(id:string)=>void;onSignal:(id:string,c:Partial<Signal>)=>void;onAddSignal:(type:SignalType,text:string)=>void;onToggleRelation:(a:string,b:string)=>void}) {
+  const [draft,setDraft]=useState('');
+  if(!chosen)return <SpatialSurface className="xf-blackbox" group="deck-lower"><Empty label="NO INCIDENT SELECTED" detail="Throw something onto the Floor."/></SpatialSurface>;
+  const signals=liveSignals(ws).filter(s=>s.incidentId===chosen.id); const tasks=signals.filter(s=>s.type==='task');const open=tasks.filter(s=>!s.done).length;const done=tasks.filter(s=>s.done).length;const activity=ws.activity.filter(a=>a.incidentId===chosen.id).slice(0,6);
+  const next=chosen.nextMove||tasks.find(s=>!s.done)?.text||'Ship one thing that makes the project impossible to ignore.';
+  const dirty=()=>onEditDirty(chosen.id);
+  return <SpatialSurface className="xf-blackbox" group="deck-lower"><div className="panel-title"><Crosshair size={15}/> BLACKBOX // CURRENT INCIDENT <span>{chosen.status}</span></div><div className="incident-title"><div><CommitInput identity={`${chosen.id}:kind`} className="blackbox-kind" value={chosen.kind} onDirty={dirty} onCommit={value=>onChange(chosen.id,{kind:value})}/><CommitInput identity={`${chosen.id}:name`} className="blackbox-name" value={chosen.name} onDirty={dirty} onCommit={value=>onChange(chosen.id,{name:value})}/></div><div className="blackbox-actions"><button title="Archive incident" onClick={()=>onArchive(chosen.id)}><Archive size={14}/></button><button title="Delete incident (moves to Trash)" onClick={()=>onDelete(chosen.id)}><Trash2 size={14}/></button></div></div>
+    <CommitTextarea identity={`${chosen.id}:tagline`} className="blackbox-tagline" value={chosen.tagline} onDirty={dirty} onCommit={value=>onChange(chosen.id,{tagline:value})}/><CommitTextarea identity={`${chosen.id}:description`} className="blackbox-description" value={chosen.description} onDirty={dirty} onCommit={value=>onChange(chosen.id,{description:value})} placeholder="WHAT IS THIS? WHY DOES IT EXIST?"/>
+    <div className="incident-stats"><div><b>{chosen.heat}%</b><span>HEAT</span></div><div><b>{open}</b><span>OPEN LOOPS</span></div><div><b>{done}</b><span>BODIES BURIED</span></div></div>
+    <div className="blackbox-controls"><label>STATUS<select value={chosen.status} onChange={e=>onChange(chosen.id,{status:e.target.value as IncidentStatus})}>{statusOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>PRIORITY<select value={chosen.priority} onChange={e=>onChange(chosen.id,{priority:e.target.value as IncidentPriority})}>{priorityOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>HEAT<CommitRange identity={`${chosen.id}:heat`} value={chosen.heat} onDirty={dirty} onCommit={value=>onChange(chosen.id,{heat:value})}/></label></div>
+    <div className="tag-editor"><SlidersHorizontal size={12}/><CommitInput identity={`${chosen.id}:tags`} value={chosen.tags.join(', ')} onDirty={dirty} onCommit={value=>onChange(chosen.id,{tags:value.split(',').map(t=>t.trim().replace(/^#/,'')).filter(Boolean).slice(0,30)})} placeholder="tags, comma, separated"/></div>
+    <div className="directive"><Zap size={16}/><div><small>NEXT VIOLENTLY OBVIOUS MOVE</small><CommitInput identity={`${chosen.id}:nextMove`} value={chosen.nextMove} onDirty={dirty} onCommit={value=>onChange(chosen.id,{nextMove:value})} placeholder={next}/></div></div>
+    <div className="blackbox-capture"><input value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&draft.trim()){onAddSignal('task',draft.trim());setDraft('')}}} placeholder="ADD AN OPEN LOOP..."/><button onClick={()=>{if(draft.trim()){onAddSignal('task',draft.trim());setDraft('')}}}><Plus size={12}/> LOOP</button></div>
+    {tasks.length>0&&<div className="blackbox-loops">{tasks.slice(0,6).map(t=><button className={t.done?'done':''} key={t.id} onClick={()=>onSignal(t.id,{done:!t.done})}>{t.done?<Check size={11}/>:<span/>}{t.text}</button>)}</div>}
+    <div className="blackbox-relations"><small>RELATED DAMAGE</small><div>{liveIncidents(ws).filter(i=>i.id!==chosen.id&&!i.archived).slice(0,12).map(i=><button className={chosen.relatedIncidentIds.includes(i.id)?'active':''} key={i.id} onClick={()=>onToggleRelation(chosen.id,i.id)}><ArrowRightLeft size={10}/>{i.name}</button>)}</div></div>
+    {activity.length>0&&<div className="blackbox-tape">{activity.map(a=><span key={a.id}>{relative(a.createdAt)} AGO // {a.label}{a.editCount&&a.editCount>1?` ×${a.editCount}`:''}</span>)}</div>}</SpatialSurface>;
+}
+
+function SignalMini({ws}:{ws:WorkspaceState}) { return <SpatialSurface className="xf-feed" group="deck-lower"><div className="panel-title"><Radio size={15}/> SIGNAL LEAK <span>{liveSignals(ws).length} CAPTURES</span></div><div className="feed-list">{liveSignals(ws).slice(0,8).map(c=><div className={`feed-item ${c.type}`} key={c.id}><i/><div><small>{c.type.toUpperCase()} // {relative(c.createdAt)} AGO</small><p>{c.text}</p></div></div>)}{liveSignals(ws).length===0&&<Empty label="NO LEAK" detail="Hotwire is waiting."/>}</div></SpatialSurface>; }
 
 function AssetCard({asset,incidentName,onPatch,onDelete,onStudio,spatial,onBundle}:{asset:Asset;incidentName?:string;onPatch:(changes:Partial<Asset>)=>void;onDelete:()=>void;onStudio:()=>void;spatial:boolean;onBundle:(otherId:string)=>void}){
   const I=assetIcon(asset.kind);const [blobUrl,setBlobUrl]=useState<string>();
@@ -627,6 +773,6 @@ function Empty({label,detail}:{label:string;detail:string}) { return <div classN
 function AccountPanel({onClose}:{onClose:()=>void}){
   const user=useAuthStore(s=>s.user);const status=useAuthStore(s=>s.status);const signIn=useAuthStore(s=>s.signInWithPassword);const signUp=useAuthStore(s=>s.signUpWithPassword);const magic=useAuthStore(s=>s.sendMagicLink);const signOut=useAuthStore(s=>s.signOut);
   const [mode,setMode]=useState<'signin'|'signup'|'magic'>('signin');const[email,setEmail]=useState('');const[password,setPassword]=useState('');const[message,setMessage]=useState('');const[busy,setBusy]=useState(false);
-  async function submit(){if(!email.trim())return setMessage('ENTER AN EMAIL ADDRESS.');setBusy(true);setMessage('');try{if(mode==='magic'){const r=await magic(email.trim());setMessage(r.error??'MAGIC LINK SENT.');}else if(mode==='signin'){const r=await signIn(email.trim(),password);setMessage(r.error??'SIGNED IN.');}else{const r=await signUp(email.trim(),password);setMessage(r.error??(r.needsConfirmation?'CHECK YOUR EMAIL TO CONFIRM.':'ACCOUNT CREATED.'));}}finally{setBusy(false)}}
-  return <div className="xf-palette-backdrop account-backdrop" onMouseDown={onClose}><section className="xf-account-panel" onMouseDown={e=>e.stopPropagation()}><button className="account-close" onClick={onClose}><X size={14}/></button><span>ACCOUNT // CLOUD MIRROR</span><h2>{supabaseConfigured?'LOCAL-FIRST. CLOUD WHEN YOU WANT IT.':'THIS BUILD IS LOCAL-ONLY.'}</h2><p>Your browser/device remains authoritative. Signing in mirrors workspace metadata to the configured xFactor.OS Supabase project; Vault file blobs remain local to this device.</p>{!supabaseConfigured?<div className="account-offline">No cloud endpoint is configured for this deployment. Nothing is broken and no data leaves this device.</div>:user?<div className="account-user"><b>{user.email}</b><small>{status.toUpperCase()} · WORKSPACE METADATA SYNC ENABLED</small><button onClick={()=>void signOut()}>SIGN OUT</button></div>:<><div className="account-tabs"><button className={mode==='signin'?'active':''} onClick={()=>setMode('signin')}>SIGN IN</button><button className={mode==='signup'?'active':''} onClick={()=>setMode('signup')}>CREATE</button><button className={mode==='magic'?'active':''} onClick={()=>setMode('magic')}>MAGIC LINK</button></div><input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="EMAIL"/>{mode!=='magic'&&<input type="password" value={password} onChange={e=>setPassword(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')void submit()}} placeholder="PASSWORD"/>}<button className="account-submit" disabled={busy} onClick={()=>void submit()}>{busy?'WORKING...':mode==='signin'?'SIGN IN':mode==='signup'?'CREATE ACCOUNT':'SEND LINK'}</button>{message&&<div className="account-message">{message}</div>}</>}</section></div>;
+  async function submit(){const validationError=validateAccountInput(mode,email,password);if(validationError)return setMessage(validationError);setBusy(true);setMessage('');try{if(mode==='magic'){const r=await magic(email.trim());setMessage(r.error??'MAGIC LINK SENT.');}else if(mode==='signin'){const r=await signIn(email.trim(),password);setMessage(r.error??'SIGNED IN.');}else{const r=await signUp(email.trim(),password);setMessage(r.error??(r.needsConfirmation?'CHECK YOUR EMAIL TO CONFIRM.':'ACCOUNT CREATED.'));}}finally{setBusy(false)}}
+  return <div className="xf-palette-backdrop account-backdrop" onMouseDown={onClose}><section className="xf-account-panel" onMouseDown={e=>e.stopPropagation()}><button className="account-close" onClick={onClose}><X size={14}/></button><span>ACCOUNT // CLOUD MIRROR</span><h2>{supabaseConfigured?'LOCAL-FIRST. CLOUD WHEN YOU WANT IT.':'THIS BUILD IS LOCAL-ONLY.'}</h2><p>Your browser/device remains authoritative. Signing in mirrors workspace metadata to the configured xFactor.OS Supabase project; Vault file blobs remain local to this device.</p>{!supabaseConfigured?<div className="account-offline">No cloud endpoint is configured for this deployment. Nothing is broken and no data leaves this device.</div>:user?<div className="account-user"><b>{user.email}</b><small>{status.toUpperCase()} · WORKSPACE METADATA SYNC ENABLED</small><button onClick={()=>void signOut()}>SIGN OUT</button></div>:<><div className="account-tabs"><button className={mode==='signin'?'active':''} onClick={()=>setMode('signin')}>SIGN IN</button><button className={mode==='signup'?'active':''} onClick={()=>setMode('signup')}>CREATE</button><button className={mode==='magic'?'active':''} onClick={()=>setMode('magic')}>MAGIC LINK</button></div><input type="email" value={email} aria-invalid={message&&validateAccountInput(mode,email,password)?true:undefined} onChange={e=>{setEmail(e.target.value);setMessage('');}} placeholder="EMAIL"/>{mode!=='magic'&&<input type="password" value={password} aria-invalid={message&&validateAccountInput(mode,email,password)?true:undefined} onChange={e=>{setPassword(e.target.value);setMessage('');}} onKeyDown={e=>{if(e.key==='Enter')void submit()}} placeholder="PASSWORD"/>}<button className="account-submit" disabled={busy} onClick={()=>void submit()}>{busy?'WORKING...':mode==='signin'?'SIGN IN':mode==='signup'?'CREATE ACCOUNT':'SEND LINK'}</button>{message&&<div className="account-message" role="alert">{message}</div>}</>}</section></div>;
 }

@@ -30,6 +30,9 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     console.error('ErrorBoundary caught a render error:', error, info.componentStack);
+    // The recovery screen is interactive UI: dismiss the boot shell so
+    // it cannot cover the Reload action (M15).
+    window.dispatchEvent(new Event('xfactor:shell-interactive'));
   }
 
   render() {
