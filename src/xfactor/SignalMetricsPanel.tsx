@@ -1,22 +1,65 @@
 import { SIGNAL_FORMULAS, type SignalMetrics } from './signalMetrics';
+import { DIGEST_FORMULAS, type SignalDigest } from './signalDigest';
 import { RollingNumber, Tooltip } from './motion';
 
 /**
- * Signal metrics surface (Phase 3, M4).
+ * Signal metrics surface (Phase 3, M4) + daily damage report
+ * (Phase 4 digest).
  *
- * All four computed metrics with their formulas and the underlying
+ * All computed metrics with their formulas and the underlying
  * lists — no number without its evidence. Numbers roll with the
  * Rolling Number primitive; stale incidents open their dossier.
+ * The digest shows the honest "not enough history yet" state
+ * until the workspace has 2+ days of real history.
  */
 export default function SignalMetricsPanel({
   metrics,
+  digest,
   onOpenIncident,
 }: {
   metrics: SignalMetrics;
+  digest?: SignalDigest;
   onOpenIncident: (incidentId: string) => void;
 }) {
   return (
     <section className="xf-signal-metrics" aria-label="Computed Signal metrics">
+      {digest && (
+        <article className="xf-digest-card" aria-label="Daily damage report">
+          <small>DAILY DAMAGE REPORT</small>
+          {!digest.hasHistory ? (
+            <p className="xf-metric-clear">Not enough history yet — the damage report needs 2+ days of real activity. This workspace has {digest.historyDays} day{digest.historyDays === 1 ? '' : 's'} so far. Nothing here is estimated.</p>
+          ) : (
+            <>
+              <div className="xf-digest-grid">
+                <div><b><RollingNumber value={digest.loopsOpenedToday} label={`${digest.loopsOpenedToday} loops opened today`} /></b><span>OPENED TODAY</span><p>{DIGEST_FORMULAS.opened}</p></div>
+                <div><b><RollingNumber value={digest.loopsClosedToday} label={`${digest.loopsClosedToday} loops closed today`} /></b><span>CLOSED TODAY</span><p>{DIGEST_FORMULAS.closed}</p></div>
+                <div><b><RollingNumber value={digest.capturesToday} label={`${digest.capturesToday} captures today`} /></b><span>CAPTURES TODAY</span><p>Signals captured since midnight.</p></div>
+                <div><b><RollingNumber value={digest.goneStale.length} label={`${digest.goneStale.length} incidents gone stale`} /></b><span>GONE STALE</span><p>{DIGEST_FORMULAS.goneStale}</p></div>
+              </div>
+              {digest.goneStale.length > 0 && (
+                <ul className="xf-metric-list">
+                  {digest.goneStale.map(entry => (
+                    <li key={entry.id}><button onClick={() => onOpenIncident(entry.id)}>{entry.name} — went quiet {entry.daysStale}d ago</button></li>
+                  ))}
+                </ul>
+              )}
+              <div className="xf-trend" aria-label="Next-move coverage, last 7 days">
+                <small>NEXT-MOVE COVERAGE — 7 DAY TREND</small>
+                <div className="xf-trend-bars">
+                  {digest.coverageTrend.map(day => (
+                    <div className="xf-trend-day" key={day.dayStart} title={day.coverage === null ? 'No incidents existed this day' : `${day.coverage}% (${day.covered}/${day.total})`}>
+                      <i style={{ height: day.coverage === null ? '4%' : `${Math.max(4, day.coverage)}%` }} className={day.coverage === null ? 'is-empty' : ''} />
+                      <span>{day.coverage === null ? '—' : `${day.coverage}%`}</span>
+                      <small>{new Date(day.dayStart).toLocaleDateString('en-US', { weekday: 'narrow' })}</small>
+                    </div>
+                  ))}
+                </div>
+                <p>{DIGEST_FORMULAS.trend}</p>
+              </div>
+            </>
+          )}
+        </article>
+      )}
       <div className="xf-metric-grid">
         <article className="xf-metric-card">
           <small>NEXT-MOVE COVERAGE</small>

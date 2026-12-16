@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export type PlasmaPolicy = 'session' | '30m' | 'remember';
-export type PlasmaLook = 'neon-x' | 'pink-riot' | 'afterglow';
+export type PlasmaLook = 'neon-x' | 'pink-riot' | 'afterglow' | 'ultraviolet' | 'acid-rain' | 'mono-x';
+
+export const PLASMA_LOOKS: PlasmaLook[] = ['neon-x', 'pink-riot', 'afterglow', 'ultraviolet', 'acid-rain', 'mono-x'];
 export type SpatialMode = 'normal' | 'plasma' | 'matter';
 export type MatterMaterial = 'plasma' | 'crystal' | 'metal' | 'wood' | 'stone' | 'cloud';
 export type MatterSlot = 'spark' | 'task' | 'note' | 'link' | 'doneTask';
@@ -68,7 +70,7 @@ function readAppearance(): PlasmaAppearance {
   try {
     const raw = localStorage.getItem(APPEARANCE_KEY) || localStorage.getItem(LEGACY_APPEARANCE_KEY) || 'null';
     const parsed = JSON.parse(raw) as Partial<PlasmaAppearance> | null;
-    const look = parsed?.look === 'pink-riot' || parsed?.look === 'afterglow' || parsed?.look === 'neon-x'
+    const look = parsed?.look && PLASMA_LOOKS.includes(parsed.look)
       ? parsed.look
       : DEFAULT_APPEARANCE.look;
     const frost = typeof parsed?.frost === 'number' ? Math.max(0, Math.min(0.75, parsed.frost)) : DEFAULT_APPEARANCE.frost;

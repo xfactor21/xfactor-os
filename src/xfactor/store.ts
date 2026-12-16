@@ -1,4 +1,4 @@
-import type { ActivityEvent, Asset, AssetSource, Incident, IncidentPriority, IncidentStatus, Pile, Position, SavedLayout, Signal, SignalType, SpatialBundle, SpatialEntityKind, Tombstone, TombstoneKind, WorkspaceState } from './domain';
+import type { ActivityEvent, Asset, AssetSource, Incident, IncidentPriority, IncidentStatus, Pile, Position, SavedLayout, Signal, SignalType, SpatialBundle, SpatialEntityKind, Tombstone, TombstoneKind, WindowRect, WorkspaceState } from './domain';
 
 export const WORKSPACE_STORAGE_KEY = 'xfactor-os-workspace-v2';
 const KEY = WORKSPACE_STORAGE_KEY;
@@ -148,7 +148,7 @@ function normalizeSignal(value: unknown): Signal | null {
   const createdAt=finite(value.createdAt,now());
   const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
   const done=bool(value.done);
-  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done, completedAt:done && typeof value.completedAt === 'number' && Number.isFinite(value.completedAt) ? value.completedAt : undefined, createdAt, updatedAt, deletedAt };
+  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done, completedAt:done && typeof value.completedAt === 'number' && Number.isFinite(value.completedAt) ? value.completedAt : undefined, dueAt:typeof value.dueAt === 'number' && Number.isFinite(value.dueAt) && value.dueAt > 0 ? value.dueAt : undefined, createdAt, updatedAt, deletedAt };
 }
 
 function normalizeAsset(value: unknown): Asset | null {
@@ -223,13 +223,28 @@ function separateIdenticalPositions(incidents: Incident[], positions: Record<str
   return resolved;
 }
 
+function normalizeWindowRect(value: unknown): WindowRect | null {
+  if (!isRecord(value)) return null;
+  const w = finite(value.w, 0);
+  const h = finite(value.h, 0);
+  if (w <= 0 || h <= 0) return null;
+  return {
+    x: Math.max(0, Math.min(10000, finite(value.x, 0))),
+    y: Math.max(0, Math.min(10000, finite(value.y, 0))),
+    w: Math.max(240, Math.min(4000, w)),
+    h: Math.max(180, Math.min(3000, h)),
+  };
+}
+
 function normalizeLayout(value: unknown): SavedLayout | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const positions: Record<string,Position> = {};
   if (isRecord(value.positions)) for (const [id,pos] of Object.entries(value.positions)) { const clean=normalizePosition(pos); if(clean) positions[id]=clean; }
+  const windows: Record<string,WindowRect> = {};
+  if (isRecord(value.windows)) for (const [id,rect] of Object.entries(value.windows)) { const clean=normalizeWindowRect(rect); if(clean) windows[id]=clean; }
   const createdAt = finite(value.createdAt,now());
   const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
-  return { id:value.id, name:text(value.name,'SAVED LAYOUT').slice(0,240), positions, createdAt, updatedAt, deletedAt };
+  return { id:value.id, name:text(value.name,'SAVED LAYOUT').slice(0,240), positions, windows:Object.keys(windows).length ? windows : undefined, createdAt, updatedAt, deletedAt };
 }
 
 const spatialKind = (value: unknown): SpatialEntityKind | null => value === 'incident' || value === 'signal' || value === 'asset' || value === 'studio' ? value : null;
@@ -537,6 +552,6 @@ export function appendCoalescedIncidentEdit(activity: ActivityEvent[], incidentI
 
 export function newIncident(name='UNNAMED INCIDENT'): Incident { return {id:uid(),name,kind:'NEW / UNKNOWN',tagline:'It exists now. Figure out what it wants.',description:'',nextMove:'',heat:50,open:0,done:0,status:'FERAL',priority:'MEDIUM',tags:['new'],pileIds:[],relatedIncidentIds:[],archived:false,createdAt:now(),updatedAt:now()}; }
 export function newPile(name='NEW PILE'): Pile { const ts=now(); return {id:uid(),name,stamp:'CONTROLLED MESS',collapsed:false,createdAt:ts,updatedAt:ts}; }
-export function newSignal(textValue:string,type:SignalType='spark',incidentId?:string): Signal { const ts=now(); return {id:uid(),text:textValue,type,incidentId,pinned:false,done:false,createdAt:ts,updatedAt:ts}; }
+export function newSignal(textValue:string,type:SignalType='spark',incidentId?:string,dueAt?:number): Signal { const ts=now(); return {id:uid(),text:textValue,type,incidentId,pinned:false,done:false,dueAt,createdAt:ts,updatedAt:ts}; }
 export function newAsset(name:string, kind:Asset['kind']='other', uri?:string, incidentId?:string, source:AssetSource='reference'): Asset { const ts=now(); return {id:uid(),name,kind,source,uri,incidentId,tags:[],favorite:false,archived:false,createdAt:ts,updatedAt:ts}; }
-export function newLayout(name:string, positions:Record<string,Position>): SavedLayout { const ts=now(); return {id:uid(),name,positions:typeof structuredClone === 'function' ? structuredClone(positions) : JSON.parse(JSON.stringify(positions)) as Record<string,Position>,createdAt:ts,updatedAt:ts}; }
+export function newLayout(name:string, positions:Record<string,Position>, windows?:Record<string,WindowRect>): SavedLayout { const ts=now(); const clone=<T,>(value:T):T=>typeof structuredClone === 'function' ? structuredClone(value) : JSON.parse(JSON.stringify(value)) as T; return {id:uid(),name,positions:clone(positions),windows:windows&&Object.keys(windows).length?clone(windows):undefined,createdAt:ts,updatedAt:ts}; }

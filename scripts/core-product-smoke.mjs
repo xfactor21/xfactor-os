@@ -10,13 +10,17 @@ const check = async (label, fn) => {
   try {
     await fn();
     console.log(`PASS: ${label}`);
+    console.log(`::notice::CORE-SMOKE PASS: ${label}`);
   } catch (error) {
     failures.push(`${label}: ${error?.message || error}`);
     console.error(`FAIL: ${label}`);
+    console.error(`::error::CORE-SMOKE FAIL: ${label}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`);
   }
 };
 
-page.on('pageerror', error => failures.push(`pageerror: ${error.message}`));
+page.on('pageerror', error => { failures.push(`pageerror: ${error.message}`); console.error(`::error::CORE-SMOKE PAGEERROR: ${String(error.message).replace(/\s+/g, ' ').slice(0, 400)}`); });
+const consoleErrors = [];
+page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 300)); });
 
 async function openCommand(text) {
   await page.keyboard.press('Control+K');
@@ -134,11 +138,18 @@ await check('workspace restore replaces damaged local state with normalized back
   // Phase 1 (B6): import shows a preview → confirm step before replacing.
   const preview = page.getByText('RESTORE THIS BACKUP?');
   const restored = page.getByText(/WORKSPACE RESTORED/);
-  await Promise.race([preview.waitFor(), restored.waitFor()]);
+  const restoreFailed = page.getByText(/RESTORE FAILED|BACKUP REJECTED/);
+  await Promise.race([preview.waitFor(), restored.waitFor(), restoreFailed.waitFor()]);
+  if (await restoreFailed.isVisible().catch(() => false)) {
+    throw new Error(`restore rejected by app: ${await restoreFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
+  }
   if (await preview.isVisible().catch(() => false)) {
     await page.getByRole('dialog', { name: /Restore backup preview/i }).getByRole('button', { name: 'RESTORE BACKUP' }).click();
   }
-  await restored.waitFor();
+  await Promise.race([restored.waitFor(), restoreFailed.waitFor()]);
+  if (await restoreFailed.isVisible().catch(() => false)) {
+    throw new Error(`restore failed in app: ${await restoreFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
+  }
   await page.getByRole('button', { name: /FLOOR/i }).first().click();
   await page.getByText('CORE ALPHA', { exact: true }).first().waitFor();
   await page.getByText('CORE BETA', { exact: true }).first().waitFor();
@@ -152,7 +163,12 @@ await check('Black Vault binary file survives reload', async () => {
     mimeType: 'text/plain',
     buffer: Buffer.from('xFactor.OS core post-Design-Lab audit fixture'),
   });
-  await page.getByText('core-audit-vault.txt').waitFor();
+  const vaultAsset = page.getByText('core-audit-vault.txt');
+  const vaultFailed = page.getByText(/COULD NOT VAULT/);
+  await Promise.race([vaultAsset.waitFor(), vaultFailed.waitFor()]);
+  if (await vaultFailed.isVisible().catch(() => false)) {
+    throw new Error(`vault ingest rejected by app: ${await vaultFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
+  }
   await page.reload({ waitUntil: 'networkidle' });
   await openCommand('open vault');
   await page.getByText('core-audit-vault.txt').waitFor();

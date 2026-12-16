@@ -5,6 +5,9 @@ const LOOK_LABEL: Record<PlasmaLook, string> = {
   'neon-x': 'NEON X',
   'pink-riot': 'PINK RIOT',
   afterglow: 'AFTERGLOW',
+  ultraviolet: 'ULTRAVIOLET',
+  'acid-rain': 'ACID RAIN',
+  'mono-x': 'MONO X',
 };
 
 const POLICY_LABEL: Record<PlasmaPolicy, string> = {
