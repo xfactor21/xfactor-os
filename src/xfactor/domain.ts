@@ -45,6 +45,20 @@ export interface Pile {
   stamp: string;
   collapsed: boolean;
   createdAt: number;
+  updatedAt: number;
+}
+
+export type TombstoneKind = 'incident' | 'signal' | 'asset' | 'pile';
+
+/**
+ * A deletion marker. Per-entity merge (sync + cross-tab) uses tombstones so
+ * a delete on one client is not resurrected by a stale copy on another.
+ * Tombstones older than 90 days are pruned on load.
+ */
+export interface Tombstone {
+  kind: TombstoneKind;
+  id: string;
+  deletedAt: number;
 }
 
 export interface Signal {
@@ -102,5 +116,6 @@ export interface WorkspaceState {
   positions: Record<string, Position>;
   savedLayouts: SavedLayout[];
   spatialBundles: SpatialBundle[];
+  tombstones: Tombstone[];
   selectedIncidentId?: string;
 }

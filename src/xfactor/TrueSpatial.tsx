@@ -2,6 +2,8 @@ import { createContext, createElement, useContext, useEffect, useState, type Ele
 import { Plasma, PlasmaProvider, type Offset } from '@cruxgarden/plasma-ui';
 import type { PlasmaController, SpatialMode } from './plasmaMode';
 import { loadM6Settings } from './m6Settings';
+import { offsetKey } from './spatialOffsets';
+import { safeSetItem } from './safeStorage';
 
 export type SpatialRoom = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'fabrix' | 'terminal' | 'studio' | 'files' | 'browser' | 'settings';
 
@@ -37,9 +39,6 @@ function tintFor(plasma: PlasmaController) {
   return '#ff2aa3';
 }
 
-function offsetKey(room: SpatialRoom, mode: SpatialMode, id: string) {
-  return `xfactor-spatial-offset-v1:${room}:${mode}:${id}`;
-}
 function readOffset(room: SpatialRoom, mode: SpatialMode, id?: string): Offset {
   if (!id || mode === 'normal') return {x:0,y:0};
   try {
@@ -196,7 +195,7 @@ export function SpatialSurface({
     offset={spatialDraggable ? offset : undefined}
     onDragEnd={spatialDraggable ? ((next:Offset)=>{
       setOffset(next);
-      if(spatialId)try{localStorage.setItem(offsetKey(room,mode,spatialId),JSON.stringify(next));}catch{/* enhancement only */}
+      if(spatialId)safeSetItem(offsetKey(room,mode,spatialId),JSON.stringify(next));
     }) : undefined}
     onJoinChange={spatialId&&onSpatialJoin ? ((joined:boolean)=>{
       if(!joined)return;

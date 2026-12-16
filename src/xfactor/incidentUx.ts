@@ -1,3 +1,5 @@
+import { safeSetItem } from './safeStorage';
+
 const WORKSPACE_KEY = 'xfactor-os-workspace-v2';
 let installed = false;
 
@@ -24,7 +26,7 @@ function selectPersistedIncident(incidentId?: string) {
   const ws = readWorkspace();
   if (!ws) return;
   ws.selectedIncidentId = incidentId;
-  localStorage.setItem(WORKSPACE_KEY, JSON.stringify(ws));
+  safeSetItem(WORKSPACE_KEY, JSON.stringify(ws));
   try { const channel = new BroadcastChannel('xfactor-os-workspace'); channel.postMessage({type:'incident-open',incidentId}); channel.close(); } catch { /* enhancement only */ }
 }
 

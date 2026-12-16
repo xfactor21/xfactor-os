@@ -19,6 +19,8 @@ import TerminalRoom from '../modules/terminal';
 import GitPanel from './GitPanel';
 import { isTauri } from '../lib/platform';
 import { loadM6Settings, saveM6Settings, type WorkbenchViewMode } from './m6Settings';
+import { assetStoreErrorMessage, getWorkbenchFiles, putWorkbenchFiles } from './assetStore';
+import { parsePaneWidth, safeGetItem, safeRemoveItem, safeSetItem, storageFailureMessage } from './safeStorage';
 import { SpatialSurface } from './TrueSpatial';
 import {
   chooseProjectFolder,
@@ -135,14 +137,37 @@ function storageKey(projectId?: string) {
   return `xfactor-workbench-v1:${projectId || 'scratch'}`;
 }
 
-function loadFiles(key: string): WorkbenchFile[] {
+function parseFiles(raw: string | null): WorkbenchFile[] | null {
+  if (!raw) return null;
   try {
-    const parsed = JSON.parse(localStorage.getItem(key) || '[]') as WorkbenchFile[];
-    return Array.isArray(parsed) && parsed.length ? parsed : cloneStarter();
+    const parsed = JSON.parse(raw) as WorkbenchFile[];
+    return Array.isArray(parsed) && parsed.length ? parsed : null;
   } catch {
-    return cloneStarter();
+    return null;
   }
 }
+
+/**
+ * Sandbox files live in IndexedDB (M16): a few large files used to hit the
+ * localStorage quota with an unguarded throw. A legacy localStorage copy is
+ * migrated into IndexedDB on first load and then removed.
+ */
+async function loadFilesFromStorage(key: string): Promise<WorkbenchFile[]> {
+  try {
+    const stored = parseFiles(await getWorkbenchFiles(key));
+    if (stored) return stored;
+  } catch { /* fall through to the legacy copy */ }
+  const legacy = parseFiles(safeGetItem(key));
+  if (legacy) {
+    try {
+      await putWorkbenchFiles(key, JSON.stringify(legacy));
+      safeRemoveItem(key);
+    } catch { /* keep the legacy copy until IndexedDB accepts it */ }
+    return legacy;
+  }
+  return cloneStarter();
+}
+
 
 function languageFor(path: string): EditorLanguage {
   const ext = path.split('.').pop()?.toLowerCase();
@@ -222,15 +247,15 @@ export default function DeveloperWorkbench({
   assetCount?: number;
 }) {
   const key = storageKey(projectId);
-  const [sandboxFiles, setSandboxFiles] = useState<WorkbenchFile[]>(() => loadFiles(key));
+  const [sandboxFiles, setSandboxFiles] = useState<WorkbenchFile[]>(() => cloneStarter());
   const [binding, setBinding] = useState<LocalProjectBinding | undefined>(() => getLocalProjectBinding(projectId));
   const [mode, setMode] = useState<WorkspaceMode>(() => binding ? 'local' : 'sandbox');
   const [projectScan, setProjectScan] = useState<ProjectScanResult>();
   const [scanError, setScanError] = useState<string>();
   const [localBuffers, setLocalBuffers] = useState<Record<string, LocalBuffer>>({});
-  const [activePath, setActivePath] = useState(() => loadFiles(key)[0]?.path ?? 'index.html');
-  const [tabs, setTabs] = useState<string[]>(() => [loadFiles(key)[0]?.path ?? 'index.html']);
-  const [previewDoc, setPreviewDoc] = useState(() => staticPreview(loadFiles(key)));
+  const [activePath, setActivePath] = useState('src/main.js');
+  const [tabs, setTabs] = useState<string[]>(['src/main.js']);
+  const [previewDoc, setPreviewDoc] = useState(() => staticPreview(cloneStarter()));
   const [previewUrl, setPreviewUrl] = useState<string>();
   const [devStatus, setDevStatus] = useState<DevStatus>('idle');
   const [devError, setDevError] = useState<string>();
@@ -245,8 +270,9 @@ export default function DeveloperWorkbench({
   const [dockView, setDockView] = useState<DockView>('terminal');
   const [fabrixState,setFabrixState]=useState('');
   const [workbenchView,setWorkbenchView] = useState<WorkbenchViewMode>(()=>loadM6Settings().workbenchView);
-  const [explorerWidth,setExplorerWidth] = useState(()=>Number(localStorage.getItem('xfactor-workbench-explorer-width')||220));
-  const [previewWidth,setPreviewWidth] = useState(()=>Number(localStorage.getItem('xfactor-workbench-preview-width')||360));
+  const [explorerWidth,setExplorerWidth] = useState(()=>parsePaneWidth(safeGetItem('xfactor-workbench-explorer-width'),220,160,360));
+  const [previewWidth,setPreviewWidth] = useState(()=>parsePaneWidth(safeGetItem('xfactor-workbench-preview-width'),360,260,640));
+  const loadedSandboxKeyRef = useRef<string | undefined>(undefined);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const wcRef = useRef<Awaited<ReturnType<typeof getWebContainer>> | null>(null);
   const mountedKeyRef = useRef<string | undefined>(undefined);
@@ -254,9 +280,20 @@ export default function DeveloperWorkbench({
   const serverOffRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
-    const nextSandbox = loadFiles(key);
+    let cancelled = false;
     const nextBinding = getLocalProjectBinding(projectId);
-    setSandboxFiles(nextSandbox);
+    void loadFilesFromStorage(key).then(nextSandbox => {
+      if (cancelled) return;
+      loadedSandboxKeyRef.current = key;
+      setSandboxFiles(nextSandbox);
+      const first = nextSandbox.find((file) => file.path === 'src/main.js')?.path ?? nextSandbox[0]?.path ?? 'index.html';
+      setActivePath(first);
+      setTabs([first]);
+    }).catch(error => {
+      if (cancelled) return;
+      loadedSandboxKeyRef.current = key;
+      setDevError(`SANDBOX LOAD FAILED — ${assetStoreErrorMessage(error)}`);
+    });
     setBinding(nextBinding);
     setMode(nextBinding ? 'local' : 'sandbox');
     setLocalBuffers({});
@@ -272,13 +309,22 @@ export default function DeveloperWorkbench({
     setSearchHits([]);
     setSearchMeta('');
     setDockView('terminal');
-    const first = nextSandbox.find((file) => file.path === 'src/main.js')?.path ?? nextSandbox[0]?.path ?? 'index.html';
-    setActivePath(first);
-    setTabs([first]);
+    return () => { cancelled = true; };
   }, [key, projectId]);
 
   useEffect(() => {
-    localStorage.setItem(key, JSON.stringify(sandboxFiles));
+    // Never persist the starter placeholder over a project that has not
+    // finished loading from IndexedDB yet.
+    if (loadedSandboxKeyRef.current === key) {
+      const saveTimer = window.setTimeout(() => {
+        void putWorkbenchFiles(key, JSON.stringify(sandboxFiles)).catch(error => {
+          setDevError(`SANDBOX SAVE FAILED — ${assetStoreErrorMessage(error)}`);
+        });
+      }, 250);
+      if (mode !== 'sandbox') return () => window.clearTimeout(saveTimer);
+      const timer = window.setTimeout(() => setPreviewDoc(staticPreview(sandboxFiles)), 180);
+      return () => { window.clearTimeout(saveTimer); window.clearTimeout(timer); };
+    }
     if (mode !== 'sandbox') return;
     const timer = window.setTimeout(() => setPreviewDoc(staticPreview(sandboxFiles)), 180);
     return () => window.clearTimeout(timer);
@@ -324,10 +370,14 @@ export default function DeveloperWorkbench({
     saveM6Settings({...loadM6Settings(),workbenchView:next});
   }
   function changeExplorerWidth(next:number){
-    const value=Math.max(160,Math.min(360,next));setExplorerWidth(value);localStorage.setItem('xfactor-workbench-explorer-width',String(value));
+    const value=parsePaneWidth(String(next),220,160,360);setExplorerWidth(value);
+    const result=safeSetItem('xfactor-workbench-explorer-width',String(value));
+    if(!result.ok)setDevError(storageFailureMessage(result.reason));
   }
   function changePreviewWidth(next:number){
-    const value=Math.max(260,Math.min(640,next));setPreviewWidth(value);localStorage.setItem('xfactor-workbench-preview-width',String(value));
+    const value=parsePaneWidth(String(next),360,260,640);setPreviewWidth(value);
+    const result=safeSetItem('xfactor-workbench-preview-width',String(value));
+    if(!result.ok)setDevError(storageFailureMessage(result.reason));
   }
   function beginPaneResize(kind:'explorer'|'preview', startX:number){
     const explorerStart=explorerWidth;

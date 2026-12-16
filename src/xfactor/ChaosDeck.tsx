@@ -10,15 +10,20 @@ import { applyM6Settings, loadM6Settings, type M6Settings } from './m6Settings';
 import PlasmaSignalWorkspace from './PlasmaSignalWorkspace';
 import GlobalSpatialToggle from './GlobalSpatialToggle';
 import { SpatialRoomProvider, SpatialSurface } from './TrueSpatial';
+import { gcSpatialOffsets, removeSpatialOffsetsFor } from './spatialOffsets';
 import { bundleBadge, linkSpatialEntities } from './spatialBundles';
 import { usePlasmaMode } from './plasmaMode';
 import './spatialGlobal.css';
 import type { Asset, Incident, IncidentPriority, IncidentStatus, Signal, SignalType, WorkspaceState } from './domain';
 import {
-  event, exportWorkspace, importWorkspace, loadWorkspace, newAsset, newIncident, newLayout, newPile,
-  newSignal, normalizeWorkspace, saveWorkspace, workspaceClock, WORKSPACE_STORAGE_KEY
+  dismissQuarantine, event, exportWorkspace, loadWorkspace, loadWorkspaceWithRecovery,
+  newAsset, newIncident, newLayout, newPile, newSignal, normalizeWorkspace, normalizeWorkspaceLenient,
+  saveWorkspace, workspaceClock, WORKSPACE_STORAGE_KEY, type WorkspaceRecovery
 } from './store';
-import { deleteAssetBlob, getAssetBlob, kindFromFile, putAssetBlob } from './assetStore';
+import { mergeWorkspaces, resolveSyncConflict, withTombstone, type SyncConflictStrategy } from './workspaceMerge';
+import { applyBackup, buildBackup, parseBackup, type BackupPreview, type FullBackup } from './backup';
+import { STORAGE_ERROR_EVENT, storageFailureMessage, type StorageErrorDetail } from './safeStorage';
+import { assetStoreErrorMessage, deleteAssetBlob, getAssetBlob, kindFromFile, putAssetBlob } from './assetStore';
 import { parseCommand } from './commandGrammar';
 import { SupabaseWorkspaceSyncAdapter } from './syncAdapter';
 import { useAuthStore } from '../stores/authStore';
@@ -57,7 +62,13 @@ function DeferredRoom({label}:{label:string}) {
 }
 
 export default function ChaosDeck() {
-  const [ws, setWs] = useState<WorkspaceState>(() => loadWorkspace());
+  const [initialLoad] = useState(loadWorkspaceWithRecovery);
+  const [ws, setWs] = useState<WorkspaceState>(initialLoad.workspace);
+  const [recovery, setRecovery] = useState<WorkspaceRecovery | undefined>(initialLoad.recovery);
+  const [syncConflict, setSyncConflict] = useState<{ remote: WorkspaceState | null; serverUpdatedAt: string | null } | null>(null);
+  const [importPreview, setImportPreview] = useState<{ backup: FullBackup; preview: BackupPreview } | null>(null);
+  const [backupOverCap, setBackupOverCap] = useState<{ totalBytes: number; capBytes: number; largest: Array<{ name: string; size: number }> } | null>(null);
+  const dirtyRef = useRef(new Map<string, number>());
   const [view, setView] = useState<View>('deck');
   const [studio, setStudio] = useState(false);
   const [palette, setPalette] = useState(false);
@@ -82,6 +93,8 @@ export default function ChaosDeck() {
   const syncReady = useRef(false);
   const syncTimer = useRef<number | null>(null);
   const syncGeneration = useRef(0);
+  const lastServerUpdatedAt = useRef<string | null>(null);
+  const syncConflictRef = useRef<{ remote: WorkspaceState | null; serverUpdatedAt: string | null } | null>(null);
   const authUser = useAuthStore(s => s.user);
   const initAuth = useAuthStore(s => s.init);
 
@@ -94,6 +107,11 @@ export default function ChaosDeck() {
   }, []);
   useEffect(() => { if(!notice)return; const t=window.setTimeout(()=>setNotice(undefined),2600);return()=>window.clearTimeout(t); },[notice]);
   useEffect(() => {
+    const onStorageError=(event:Event)=>{ const detail=(event as CustomEvent<StorageErrorDetail>).detail; if(detail) setNotice(storageFailureMessage(detail.reason)); };
+    window.addEventListener(STORAGE_ERROR_EVENT,onStorageError as EventListener);
+    return()=>window.removeEventListener(STORAGE_ERROR_EVENT,onStorageError as EventListener);
+  }, []);
+  useEffect(() => {
     const id=ws.selectedIncidentId;
     setSelectedIds(prev => id ? (prev.includes(id) ? prev : [id]) : (prev.length ? [] : prev));
   }, [ws.selectedIncidentId]);
@@ -101,32 +119,53 @@ export default function ChaosDeck() {
   useEffect(() => {
     const generation = ++syncGeneration.current;
     syncReady.current = false;
+    lastServerUpdatedAt.current = null;
+    syncConflictRef.current = null;
+    setSyncConflict(null);
     if (syncTimer.current) { window.clearTimeout(syncTimer.current); syncTimer.current = null; }
     if (!authUser) return;
     const adapter = new SupabaseWorkspaceSyncAdapter(authUser.id);
-    void adapter.pull().then(remote => {
+    void adapter.pull().then(result => {
       if (syncGeneration.current !== generation) return;
       setCloudError(false);
+      lastServerUpdatedAt.current = result.serverUpdatedAt;
+      const remote = result.workspace;
       if (remote) setWs(local => {
         const localClock = workspaceClock(local);
         const remoteClock = workspaceClock(remote);
-        return remoteClock > localClock ? remote : local;
+        // Per-entity merge, never whole-workspace overwrite: offline edits
+        // made before this pull survive alongside newer remote entities.
+        void localClock; void remoteClock;
+        return mergeWorkspaces(local, remote);
       });
+      // Push is enabled ONLY after a successful pull. A failed pull leaves
+      // syncReady false so local edits can never overwrite unseen remote work.
+      syncReady.current = true;
     }).catch(err => {
       if (syncGeneration.current !== generation) return;
+      syncReady.current = false;
       setCloudError(true);
       console.warn('xFactor.OS cloud pull unavailable',err);
-    }).finally(()=>{ if (syncGeneration.current === generation) syncReady.current=true; });
+    });
   }, [authUser?.id]);
   useEffect(() => {
-    if (!authUser || !syncReady.current) return;
+    if (!authUser || !syncReady.current || syncConflictRef.current) return;
     const generation = syncGeneration.current;
     const ownerId = authUser.id;
     if (syncTimer.current) window.clearTimeout(syncTimer.current);
     syncTimer.current = window.setTimeout(() => {
       if (syncGeneration.current !== generation) return;
-      void new SupabaseWorkspaceSyncAdapter(ownerId).push(ws).then(()=>{
-        if (syncGeneration.current === generation) setCloudError(false);
+      void new SupabaseWorkspaceSyncAdapter(ownerId).push(ws, lastServerUpdatedAt.current).then(result=>{
+        if (syncGeneration.current !== generation) return;
+        setCloudError(false);
+        if (result.status === 'pushed') {
+          lastServerUpdatedAt.current = result.serverUpdatedAt;
+        } else {
+          // Remote moved since our pull: pause pushes and ask, never overwrite.
+          const conflict = { remote: result.remote, serverUpdatedAt: result.serverUpdatedAt };
+          syncConflictRef.current = conflict;
+          setSyncConflict(conflict);
+        }
       }).catch(err => {
         if (syncGeneration.current !== generation) return;
         setCloudError(true);
@@ -135,14 +174,69 @@ export default function ChaosDeck() {
     }, 900);
     return () => { if (syncTimer.current) { window.clearTimeout(syncTimer.current); syncTimer.current = null; } };
   }, [ws, authUser]);
+
+  function resolveConflict(strategy: SyncConflictStrategy) {
+    const conflict = syncConflictRef.current;
+    if (!conflict) return;
+    if (!conflict.remote) {
+      // The remote row vanished: keeping local work is the only safe answer.
+      lastServerUpdatedAt.current = null;
+      syncConflictRef.current = null;
+      setSyncConflict(null);
+      setWs(prev => normalizeWorkspace(prev) ?? prev);
+      return;
+    }
+    const resolved = resolveSyncConflict(ws, conflict.remote, strategy);
+    lastServerUpdatedAt.current = conflict.serverUpdatedAt;
+    syncConflictRef.current = null;
+    setSyncConflict(null);
+    setWs(resolved);
+    setSelectedIds(resolved.selectedIncidentId ? [resolved.selectedIncidentId] : []);
+    setNotice(strategy === 'keep-mine' ? 'KEPT YOUR COPY — SYNCING' : strategy === 'take-remote' ? 'TOOK THE REMOTE COPY' : 'MERGED BOTH COPIES — SYNCING');
+  }
+
+  function attemptQuarantineRestore() {
+    if (!recovery) return;
+    try {
+      const restored = normalizeWorkspaceLenient(JSON.parse(recovery.raw));
+      if (!restored) { setNotice('RESTORE FAILED — QUARANTINED DATA KEPT FOR EXPORT'); return; }
+      dismissQuarantine(recovery.quarantineKey);
+      setRecovery(undefined);
+      setWs(restored);
+      setSelectedIds(restored.selectedIncidentId ? [restored.selectedIncidentId] : []);
+      setNotice('QUARANTINED WORKSPACE RESTORED');
+    } catch {
+      setNotice('RESTORE FAILED — QUARANTINED DATA KEPT FOR EXPORT');
+    }
+  }
   useEffect(() => {
-    const refresh = () => setWs(loadWorkspace());
+    const refresh = () => {
+      const incoming = loadWorkspace();
+      setWs(prev => {
+        // Merge per-entity; entities edited in this tab in the last 15s are
+        // protected so another tab's save cannot replace in-progress typing.
+        const nowMs = Date.now();
+        const protect = new Set([...dirtyRef.current.entries()].filter(([, ts]) => nowMs - ts < 15000).map(([id]) => id));
+        const merged = mergeWorkspaces(prev, incoming, { protectLocalIds: protect });
+        return JSON.stringify(merged) === JSON.stringify(prev) ? prev : merged;
+      });
+    };
     const onStorage = (storageEvent: StorageEvent) => { if (storageEvent.key === WORKSPACE_STORAGE_KEY) refresh(); };
     let channel: BroadcastChannel | null = null;
     try { channel = new BroadcastChannel('xfactor-os-workspace'); channel.onmessage = refresh; } catch { /* enhancement only */ }
     window.addEventListener('storage', onStorage);
     return () => { window.removeEventListener('storage', onStorage); channel?.close(); };
   }, []);
+  // Spatial offsets for deleted entities are garbage; collect them whenever
+  // the entity set changes (delete handlers also remove them immediately).
+  useEffect(() => {
+    const valid = new Set<string>([
+      ...ws.incidents.map(i => i.id), ...ws.piles.map(pl => pl.id),
+      ...ws.signals.map(sg => sg.id), ...ws.assets.map(a => a.id),
+      ...ws.activity.map(a => a.id), ...loadBoards().map(b => b.id),
+    ]);
+    gcSpatialOffsets(valid);
+  }, [ws.incidents, ws.piles, ws.signals, ws.assets, ws.activity]);
   useEffect(()=>{
     const boards=loadBoards();
     if(!boards.length)return;
@@ -157,7 +251,7 @@ export default function ChaosDeck() {
       const detail=(ev as CustomEvent<{action:string;board?:{id:string;name:string;mode:string};boardId?:string}>).detail;
       if(!detail)return;
       setWs(prev=>{
-        if(detail.action==='delete'&&detail.boardId){return {...prev,assets:prev.assets.filter(a=>a.uri!==`studio://${detail.boardId}`),activity:[event('studio','Removed a Design Lab document'),...prev.activity]};}
+        if(detail.action==='delete'&&detail.boardId){const removed=prev.assets.filter(a=>a.uri===`studio://${detail.boardId}`);let next:WorkspaceState={...prev,assets:prev.assets.filter(a=>a.uri!==`studio://${detail.boardId}`),activity:[event('studio','Removed a Design Lab document'),...prev.activity]};for(const asset of removed)next=withTombstone(next,'asset',asset.id);return next;}
         const board=detail.board;if(!board)return prev;
         const uri=`studio://${board.id}`;
         const existing=prev.assets.find(a=>a.uri===uri);
@@ -239,7 +333,9 @@ export default function ChaosDeck() {
     patch(p=>({...p,incidents:[...p.incidents,incident],positions:{...p.positions,[incident.id]:{x:34,y:24,rotation:-1.4}},selectedIncidentId:incident.id,activity:[event('incident',`Created ${incident.name}`,incident.id),...p.activity]}));
     setSelectedIds([incident.id]); setView('deck');
   }
+  function markDirty(id:string){ dirtyRef.current.set(id, Date.now()); }
   function updateIncident(id:string, changes:Partial<Incident>) {
+    markDirty(id);
     patch(p=>({...p,incidents:p.incidents.map(i=>i.id===id?{...i,...changes,updatedAt:Date.now()}:i),activity:[event('incident','Updated incident',id),...p.activity]}));
   }
   function archiveIncident(id:string) {
@@ -247,7 +343,8 @@ export default function ChaosDeck() {
     setSelectedIds(prev=>prev.filter(x=>x!==id));
   }
   function removeIncident(id:string) {
-    patch(p=>({...p,incidents:p.incidents.filter(i=>i.id!==id).map(i=>({...i,relatedIncidentIds:i.relatedIncidentIds.filter(r=>r!==id)})),positions:Object.fromEntries(Object.entries(p.positions).filter(([k])=>k!==id)),signals:p.signals.map(s=>s.incidentId===id?{...s,incidentId:undefined,updatedAt:Date.now()}:s),assets:p.assets.map(a=>a.incidentId===id?{...a,incidentId:undefined,updatedAt:Date.now()}:a),selectedIncidentId:p.selectedIncidentId===id?undefined:p.selectedIncidentId,activity:[event('incident','Permanently removed an incident'),...p.activity]}));
+    removeSpatialOffsetsFor(id);
+    patch(p=>withTombstone({...p,incidents:p.incidents.filter(i=>i.id!==id).map(i=>({...i,relatedIncidentIds:i.relatedIncidentIds.filter(r=>r!==id)})),positions:Object.fromEntries(Object.entries(p.positions).filter(([k])=>k!==id)),signals:p.signals.map(s=>s.incidentId===id?{...s,incidentId:undefined,updatedAt:Date.now()}:s),assets:p.assets.map(a=>a.incidentId===id?{...a,incidentId:undefined,updatedAt:Date.now()}:a),selectedIncidentId:p.selectedIncidentId===id?undefined:p.selectedIncidentId,activity:[event('incident','Permanently removed an incident'),...p.activity]},'incident',id));
     setSelectedIds(prev=>prev.filter(x=>x!==id));
   }
   function addCapture(type:SignalType='spark',textOverride?:string) {
@@ -256,7 +353,7 @@ export default function ChaosDeck() {
     patch(p=>({...p,signals:[newSignal(text,type,incidentId),...p.signals],activity:[event('signal',`Captured ${type}${incidentId?' into incident':''}`,incidentId),...p.activity]}));
     if(!textOverride)setCapture('');
   }
-  function updateSignal(id:string,changes:Partial<Signal>){patch(p=>({...p,signals:p.signals.map(s=>s.id===id?{...s,...changes,updatedAt:Date.now()}:s)}));}
+  function updateSignal(id:string,changes:Partial<Signal>){markDirty(id);patch(p=>({...p,signals:p.signals.map(s=>s.id===id?{...s,...changes,updatedAt:Date.now()}:s)}));}
   function linkBundle(kind:'incident'|'signal'|'asset'|'studio',firstId:string,secondId:string){
     patch(p=>linkSpatialEntities(p,kind,firstId,secondId));
     setNotice('PLASMA BUNDLE CREATED');
@@ -268,7 +365,7 @@ export default function ChaosDeck() {
     setView('piles');
   }
   function togglePile(id:string) { patch(p=>({...p,piles:p.piles.map(x=>x.id===id?{...x,collapsed:!x.collapsed}:x)})); }
-  function removePile(id:string) { patch(p=>({...p,piles:p.piles.filter(x=>x.id!==id),incidents:p.incidents.map(i=>({...i,pileIds:i.pileIds.filter(x=>x!==id)})),activity:[event('pile','Removed pile'),...p.activity]})); }
+  function removePile(id:string) { removeSpatialOffsetsFor(id); patch(p=>withTombstone({...p,piles:p.piles.filter(x=>x.id!==id),incidents:p.incidents.map(i=>({...i,pileIds:i.pileIds.filter(x=>x!==id)})),activity:[event('pile','Removed pile'),...p.activity]},'pile',id)); }
   function toggleIncidentPile(incidentId:string,pileId:string){patch(p=>({...p,incidents:p.incidents.map(i=>i.id===incidentId?{...i,pileIds:i.pileIds.includes(pileId)?i.pileIds.filter(x=>x!==pileId):[...i.pileIds,pileId],updatedAt:Date.now()}:i)}));}
   function addAssetDraft() {
     const name=assetDraft.trim(); if(!name)return;
@@ -285,13 +382,45 @@ export default function ChaosDeck() {
         const asset=newAsset(file.name,kindFromFile(file),undefined,chosen?.id,'file');
         asset.id=id;asset.blobKey=blobKey;asset.mime=file.type;asset.size=file.size;
         patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset',`Imported file ${file.name}`,chosen?.id),...p.activity]}));
-      }catch(err){console.error(err);setNotice(`COULD NOT VAULT ${file.name}`);}
+      }catch(err){console.error(err);setNotice(`COULD NOT VAULT ${file.name} — ${assetStoreErrorMessage(err)}`);}
     }
     if(fileRef.current)fileRef.current.value='';
   }
-  async function deleteAsset(asset:Asset){if(asset.blobKey)try{await deleteAssetBlob(asset.blobKey)}catch{/* metadata removal still works */}patch(p=>({...p,assets:p.assets.filter(a=>a.id!==asset.id),activity:[event('asset',`Removed ${asset.name}`,asset.incidentId),...p.activity]}));}
-  function exportBackup(){downloadText(`xfactor-os-backup-${new Date().toISOString().slice(0,10)}.json`,exportWorkspace(ws));record('Exported workspace backup','backup');}
-  async function importBackup(file?:File){if(!file)return;const restored=importWorkspace(await file.text());if(!restored){setNotice('BACKUP REJECTED — INVALID WORKSPACE');return;}setWs(restored);setSelectedIds(restored.selectedIncidentId?[restored.selectedIncidentId]:[]);setNotice('WORKSPACE RESTORED');if(importRef.current)importRef.current.value='';}
+  async function deleteAsset(asset:Asset){if(asset.blobKey)try{await deleteAssetBlob(asset.blobKey)}catch{/* metadata removal still works */}removeSpatialOffsetsFor(asset.id);patch(p=>withTombstone({...p,assets:p.assets.filter(a=>a.id!==asset.id),activity:[event('asset',`Removed ${asset.name}`,asset.incidentId),...p.activity]},'asset',asset.id));}
+  async function exportBackup(){
+    try{
+      const result=await buildBackup(ws,BUILD_VERSION);
+      if(!result.ok){ setBackupOverCap({totalBytes:result.totalBytes,capBytes:result.capBytes,largest:result.largest}); return; }
+      downloadText(`xfactor-os-backup-${new Date().toISOString().slice(0,10)}.xfactor-backup.json`,result.json);
+      record('Exported full workspace backup (includes Vault files)','backup');
+      setNotice('FULL BACKUP EXPORTED — VAULT FILES INCLUDED');
+    }catch(err){ console.error(err); setNotice(`BACKUP FAILED — ${assetStoreErrorMessage(err)}`); }
+  }
+  function exportMetadataOnlyBackup(){
+    downloadText(`xfactor-os-backup-metadata-${new Date().toISOString().slice(0,10)}.json`,exportWorkspace(ws));
+    record('Exported metadata-only backup (Vault files NOT included)','backup');
+    setBackupOverCap(null);
+    setNotice('METADATA-ONLY BACKUP EXPORTED — VAULT FILES NOT INCLUDED');
+  }
+  async function importBackup(file?:File){
+    if(!file)return;
+    try{
+      const parsed=parseBackup(await file.text());
+      if(!parsed.ok){ setNotice(`BACKUP REJECTED — ${parsed.error.toUpperCase()}`); return; }
+      setImportPreview({backup:parsed.backup,preview:parsed.preview});
+    }catch(err){ console.error(err); setNotice('BACKUP REJECTED — COULD NOT READ THAT FILE'); }
+    finally{ if(importRef.current)importRef.current.value=''; }
+  }
+  async function confirmImport(){
+    if(!importPreview)return;
+    try{
+      const restored=await applyBackup(importPreview.backup,ws);
+      setImportPreview(null);
+      setWs(restored);
+      setSelectedIds(restored.selectedIncidentId?[restored.selectedIncidentId]:[]);
+      setNotice('WORKSPACE RESTORED — PRE-IMPORT SNAPSHOT SAVED');
+    }catch(err){ console.error(err); setNotice(`RESTORE FAILED — ${assetStoreErrorMessage(err)}`); }
+  }
   function toggleRelation(a:string,b:string){if(a===b)return;patch(p=>({...p,incidents:p.incidents.map(i=>{if(i.id!==a&&i.id!==b)return i;const other=i.id===a?b:a;return {...i,relatedIncidentIds:i.relatedIncidentIds.includes(other)?i.relatedIncidentIds.filter(x=>x!==other):[...i.relatedIncidentIds,other],updatedAt:Date.now()};}),activity:[event('relation','Changed incident relation',a),...p.activity]}));}
 
   const entityResults = useMemo(() => {
@@ -322,7 +451,7 @@ export default function ChaosDeck() {
     if(label==='Plasma mode') plasma.setMode('plasma');
     if(label==='Matter mode') plasma.setMode('matter');
     if(label==='Create pile') createPileFromSelection();
-    if(label==='Backup workspace') exportBackup();
+    if(label==='Backup workspace') void exportBackup();
     if(label==='Restore workspace') importRef.current?.click();
     if(label==='Save current layout') saveLayout();
     if(label==='Account & sync') setAccount(true);
@@ -356,6 +485,8 @@ export default function ChaosDeck() {
   return <div className={`xf-root ${plasma.mode === 'plasma' ? `xf-plasma-mode plasma-${plasma.look}` : plasma.mode === 'matter' ? `xf-matter-mode matter-${plasma.look}` : ''} ${plasma.transitioning ? 'xf-spatial-transition' : ''}`}>
     <div className="xf-noise"/><div className="xf-scan"/>{plasma.transitioning&&<div className="xf-spatial-transition-mask"><b>RECASTING MATERIAL</b><span>{plasma.mode.toUpperCase()} → {(plasma.targetMode??plasma.mode).toUpperCase()}</span><small>DIRECT MATERIAL RECAST · CONTENT STAYS LIVE</small></div>}
     {persistenceError&&<div className="xf-system-alert fatal">LOCAL STORAGE IS UNAVAILABLE — WORKSPACE METADATA MAY NOT SURVIVE A RELOAD.</div>}
+    {recovery&&<div className="xf-system-alert fatal" role="alert">A DAMAGED WORKSPACE WAS FOUND AND QUARANTINED BEFORE ANYTHING WAS OVERWRITTEN. YOUR ORIGINAL DATA IS PRESERVED{recovery.quarantineKey?` AT ${recovery.quarantineKey}`:' IN MEMORY FOR THIS SESSION'}. <button onClick={()=>downloadText('xfactor-os-quarantined-workspace.json',recovery.raw)}>EXPORT QUARANTINED DATA</button> <button onClick={attemptQuarantineRestore}>ATTEMPT RESTORE</button> <button onClick={()=>{dismissQuarantine(recovery.quarantineKey);setRecovery(undefined);}}>DISMISS</button></div>}
+    {syncConflict&&<div className="xf-system-alert" role="alert">REMOTE CHANGED SINCE YOU LOADED — ANOTHER SESSION SAVED NEWER WORK{syncConflict.remote?` (${syncConflict.remote.incidents.length} INCIDENTS, ${syncConflict.remote.assets.length} ASSETS REMOTE VS ${ws.incidents.length} / ${ws.assets.length} HERE)`:''}. NOTHING HAS BEEN OVERWRITTEN. <button onClick={()=>resolveConflict('keep-mine')}>KEEP MINE</button> <button onClick={()=>resolveConflict('take-remote')}>TAKE REMOTE</button> <button onClick={()=>resolveConflict('merge')}>MERGE</button></div>}
     {cloudError&&<div className="xf-system-alert">CLOUD SYNC IS OFFLINE — LOCAL WORK CONTINUES SAFELY.</div>}
     {notice&&<div className="xf-toast">{notice}</div>}
     <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={e=>void importBackup(e.target.files?.[0])}/>
@@ -415,16 +546,16 @@ export default function ChaosDeck() {
       query={signalQuery}
       onQueryChange={setSignalQuery}
       onUpdate={updateSignal}
-      onDelete={signal=>patch(p=>({...p,signals:p.signals.filter(x=>x.id!==signal.id),activity:[event('signal','Removed signal',signal.incidentId),...p.activity]}))}
+      onDelete={signal=>{removeSpatialOffsetsFor(signal.id);patch(p=>withTombstone({...p,signals:p.signals.filter(x=>x.id!==signal.id),activity:[event('signal','Removed signal',signal.incidentId),...p.activity]},'signal',signal.id));}}
       plasma={plasma}
       onBundle={(firstId,secondId)=>linkBundle('signal',firstId,secondId)}
     />}
 
 {view==='vault' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">BLACK VAULT //</span><h1>BURY IT WITH COORDINATES.</h1><p>Files, links, Design Lab documents, and references stay attached to the work that made them matter.</p></div><div className="xf-floor-actions"><button onClick={()=>fileRef.current?.click()}><Upload size={14}/> IMPORT FILES</button><button onClick={()=>setVaultArchived(v=>!v)}>{vaultArchived?<Eye size={14}/>:<EyeOff size={14}/>} {vaultArchived?'ACTIVE':'ARCHIVED'}</button></div></div><div className="vault-search"><Search size={14}/><input value={vaultQuery} onChange={e=>setVaultQuery(e.target.value)} placeholder="SEARCH THE VAULT..."/></div><div className="vault-categories" aria-label="Vault categories">{([
           ['all','ALL'],['browser','BROWSER'],['code','CODE + COMPONENTS'],['images','IMAGES'],['media','AUDIO + VIDEO'],['links','LINKS'],['studio','LAB'],['files','LOCAL FILES']
-        ] as Array<[VaultCategory,string]>).map(([value,label])=><button title={value==='browser'?'Bookmarks, offline pages, captured sites and browser assets':value==='code'?'Code, captured components and site-project captures':`Show ${label.toLowerCase()} in the Vault`} className={vaultCategory===value?'active':''} key={value} onClick={()=>setVaultCategory(value)}>{label}</button>)}</div><div className="vault-add"><Archive size={15}/><input value={assetDraft} onChange={e=>setAssetDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')addAssetDraft()}} placeholder="PASTE A URL OR NAME A REFERENCE..."/><button onClick={addAssetDraft}>VAULT IT</button></div><div className="vault-grid">{vaultAssets.length===0?<Empty label={vaultArchived?'NO ARCHIVED ASSETS':'VAULT IS EMPTY'} detail="Import files, paste a URL, capture browser material, or create something in Design Lab."/>:vaultAssets.map(a=><AssetCard key={a.id} spatial={plasma.active} onBundle={other=>linkBundle('asset',a.id,other)} asset={a} incidentName={ws.incidents.find(i=>i.id===a.incidentId)?.name} onPatch={changes=>patch(p=>({...p,assets:p.assets.map(x=>x.id===a.id?{...x,...changes,updatedAt:Date.now()}:x)}))} onDelete={()=>void deleteAsset(a)} onStudio={()=>setStudio(true)}/>)}</div></section>}
+        ] as Array<[VaultCategory,string]>).map(([value,label])=><button title={value==='browser'?'Bookmarks, offline pages, captured sites and browser assets':value==='code'?'Code, captured components and site-project captures':`Show ${label.toLowerCase()} in the Vault`} className={vaultCategory===value?'active':''} key={value} onClick={()=>setVaultCategory(value)}>{label}</button>)}</div><div className="vault-add"><Archive size={15}/><input value={assetDraft} onChange={e=>setAssetDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')addAssetDraft()}} placeholder="PASTE A URL OR NAME A REFERENCE..."/><button onClick={addAssetDraft}>VAULT IT</button></div><div className="vault-grid">{vaultAssets.length===0?<Empty label={vaultArchived?'NO ARCHIVED ASSETS':'VAULT IS EMPTY'} detail="Import files, paste a URL, capture browser material, or create something in Design Lab."/>:vaultAssets.map(a=><AssetCard key={a.id} spatial={plasma.active} onBundle={other=>linkBundle('asset',a.id,other)} asset={a} incidentName={ws.incidents.find(i=>i.id===a.incidentId)?.name} onPatch={changes=>{markDirty(a.id);patch(p=>({...p,assets:p.assets.map(x=>x.id===a.id?{...x,...changes,updatedAt:Date.now()}:x)}));}} onDelete={()=>void deleteAsset(a)} onStudio={()=>setStudio(true)}/>)}</div></section>}
 
-      {view==='tape' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">TAPE //</span><h1>THE MESS HAS A MEMORY.</h1><p>Append-only operational history. Nothing here controls the data; it tells you what happened to it.</p></div><div className="xf-floor-actions"><button onClick={exportBackup}><Download size={14}/> BACKUP WORKSPACE</button><button onClick={()=>importRef.current?.click()}><Upload size={14}/> RESTORE BACKUP</button></div></div><div className="tape-ledger">{ws.activity.length===0?<Empty label="NO TAPE YET" detail="Your actions will start leaving a trail here."/>:ws.activity.map(a=><SpatialSurface as="article" group="tape-ledger" spatialId={a.id} spatialDraggable={plasma.active} key={a.id}><span>{relative(a.createdAt)} AGO</span><b>{a.type.toUpperCase()}</b><p>{a.label}</p><small>{a.incidentId?ws.incidents.find(i=>i.id===a.incidentId)?.name??'FORMER INCIDENT':'SYSTEM'}</small></SpatialSurface>)}</div></section>}
+      {view==='tape' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">TAPE //</span><h1>THE MESS HAS A MEMORY.</h1><p>Append-only operational history. Nothing here controls the data; it tells you what happened to it.</p></div><div className="xf-floor-actions"><button onClick={()=>void exportBackup()}><Download size={14}/> BACKUP WORKSPACE</button><button onClick={()=>importRef.current?.click()}><Upload size={14}/> RESTORE BACKUP</button></div></div><div className="tape-ledger">{ws.activity.length===0?<Empty label="NO TAPE YET" detail="Your actions will start leaving a trail here."/>:ws.activity.map(a=><SpatialSurface as="article" group="tape-ledger" spatialId={a.id} spatialDraggable={plasma.active} key={a.id}><span>{relative(a.createdAt)} AGO</span><b>{a.type.toUpperCase()}</b><p>{a.label}</p><small>{a.incidentId?ws.incidents.find(i=>i.id===a.incidentId)?.name??'FORMER INCIDENT':'SYSTEM'}</small></SpatialSurface>)}</div></section>}
 
       {view==='fabrix' && <Suspense fallback={<DeferredRoom label="FABRIX BRIDGE"/>}><FabrixSuiteRoom workspace={ws} currentIncident={chosen} onNotice={setNotice}/></Suspense>}
 
@@ -451,6 +582,8 @@ export default function ChaosDeck() {
 
     <div className="xf-hotwire"><Zap size={17}/><b>HOTWIRE</b><input value={capture} onChange={e=>setCapture(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')addCapture('spark')}} placeholder={chosen?`THROW A THOUGHT INTO ${chosen.name}...`:'THROW A THOUGHT INTO THE SYSTEM...'}/><button onClick={()=>addCapture('task')}>TASK</button><button onClick={()=>addCapture('note')}>NOTE</button><button onClick={()=>addCapture('link')}><Link2 size={11}/></button><button onClick={()=>addCapture('spark')}>BURN IT IN</button></div>
 
+    {backupOverCap&&<div className="xf-palette-backdrop" onMouseDown={()=>setBackupOverCap(null)}><div className="xf-palette" role="alertdialog" aria-label="Backup too large" onMouseDown={e=>e.stopPropagation()}><div className="palette-divider">BACKUP TOO LARGE FOR ONE FILE</div><p>Vault files total {(backupOverCap.totalBytes/1024/1024).toFixed(1)} MB; a single backup file holds up to {(backupOverCap.capBytes/1024/1024).toFixed(0)} MB of files. Nothing was exported — backups are never silently truncated. Largest files: {backupOverCap.largest.map(f=>`${f.name} (${(f.size/1024/1024).toFixed(1)} MB)`).join(', ')||'none recorded'}. Remove or archive large Vault files, or export metadata only (workspace structure without the files themselves).</p><div><button onClick={exportMetadataOnlyBackup}>EXPORT METADATA ONLY (NO FILES)</button> <button onClick={()=>setBackupOverCap(null)}>CANCEL</button></div></div></div>}
+    {importPreview&&<div className="xf-palette-backdrop" onMouseDown={()=>setImportPreview(null)}><div className="xf-palette" role="dialog" aria-label="Restore backup preview" onMouseDown={e=>e.stopPropagation()}><div className="palette-divider">RESTORE THIS BACKUP?</div><p>Exported {importPreview.preview.exportedAt} by xFactor.OS {importPreview.preview.appVersion}. Contains {importPreview.preview.counts.incidents} incidents, {importPreview.preview.counts.assets} assets, {importPreview.preview.counts.piles} piles, {importPreview.preview.counts.signals} signals, {importPreview.preview.blobCount} Vault files ({(importPreview.preview.blobBytes/1024/1024).toFixed(1)} MB), {importPreview.preview.spatialOffsetCount} spatial offsets, and {importPreview.preview.studioDocCount} Studio documents. Restoring replaces the current workspace; a snapshot of the current workspace is saved first, and files orphaned by the replaced workspace are cleaned up.</p>{importPreview.preview.legacy&&<p role="alert">THIS IS AN OLDER METADATA-ONLY BACKUP: VAULT FILES ARE NOT INSIDE IT. ASSETS WHOSE FILES ARE MISSING ON THIS DEVICE WILL SHOW AS FILE MISSING.</p>}<div><button onClick={()=>void confirmImport()}>RESTORE BACKUP</button> <button onClick={()=>setImportPreview(null)}>CANCEL</button></div></div></div>}
     {account&&<AccountPanel onClose={()=>setAccount(false)}/>}
     {palette&&<div className="xf-palette-backdrop" onMouseDown={()=>setPalette(false)}><div className="xf-palette" onMouseDown={e=>e.stopPropagation()}><div className="palette-input"><Search size={18}/><input autoFocus value={paletteQuery} onChange={e=>setPaletteQuery(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')runPaletteInput()}} placeholder="TYPE WHAT YOU WANT TO DO..."/><kbd>ESC</kbd></div>{commandGroups.map(section=><div className="palette-group" key={section.group}><div className="palette-divider">{section.group}</div>{section.items.map(c=><button className="palette-row" key={c.label} onClick={()=>command(c.label)}><c.icon/>{c.label}<span>{c.hint}</span></button>)}</div>)}{entityResults.length>0&&<div className="palette-divider">FOUND IN THE MESS</div>}{entityResults.map(r=><button className="palette-row entity" key={`${r.kind}-${r.id}`} onClick={()=>openEntity(r)}><Crosshair/>{r.label}<span>{r.kind}</span></button>)}<div className="palette-foot">TRY: “OPEN FILES”, “OPEN BROWSER”, “PLASMA MODE”, “NEW PROJECT MONSTER X”, “TASK SHIP THE BUILD”, “FIND AUDIO”</div></div></div>}
   </div>;
@@ -477,11 +610,15 @@ function SignalMini({ws}:{ws:WorkspaceState}) { return <SpatialSurface className
 
 function AssetCard({asset,incidentName,onPatch,onDelete,onStudio,spatial,onBundle}:{asset:Asset;incidentName?:string;onPatch:(changes:Partial<Asset>)=>void;onDelete:()=>void;onStudio:()=>void;spatial:boolean;onBundle:(otherId:string)=>void}){
   const I=assetIcon(asset.kind);const [blobUrl,setBlobUrl]=useState<string>();
-  useEffect(()=>{let current:string|undefined; if(!asset.blobKey)return;void getAssetBlob(asset.blobKey).then(blob=>{if(!blob)return;current=URL.createObjectURL(blob);setBlobUrl(current)}).catch(()=>{});return()=>{if(current)URL.revokeObjectURL(current)}},[asset.blobKey]);
+  const [blobState,setBlobState]=useState<'none'|'loading'|'present'|'missing'|'error'>(asset.blobKey?'loading':'none');
+  const relinkRef=useRef<HTMLInputElement>(null);
+  useEffect(()=>{let current:string|undefined; if(!asset.blobKey){setBlobState('none');return;} setBlobState('loading'); void getAssetBlob(asset.blobKey).then(blob=>{if(!blob){setBlobState('missing');return;}current=URL.createObjectURL(blob);setBlobUrl(current);setBlobState('present');}).catch(()=>setBlobState('error'));return()=>{if(current)URL.revokeObjectURL(current)}},[asset.blobKey]);
   const href=asset.source==='file'?blobUrl:asset.source==='studio'?undefined:safeUrl(asset.uri);
   function open(){if(asset.source==='studio'){onStudio();return;}if(href)window.open(href,'_blank','noopener,noreferrer');}
   function save(){if(!blobUrl)return;const a=document.createElement('a');a.href=blobUrl;a.download=asset.name;a.click();}
-  return <SpatialSurface as="article" group="vault-assets" spatialId={asset.id} spatialDraggable={spatial} onSpatialJoin={onBundle} className={`asset-card source-${asset.source}`}><div className="asset-preview">{asset.kind==='image'&&blobUrl?<img src={blobUrl} alt=""/>:asset.kind==='audio'&&blobUrl?<audio controls src={blobUrl}/>:asset.kind==='video'&&blobUrl?<video controls src={blobUrl}/>:<I/>}</div><small>{asset.kind.toUpperCase()} · {asset.source.toUpperCase()}</small><h3>{asset.name}</h3><p>{incidentName??'UNASSIGNED'}{asset.size?` · ${(asset.size/1024/1024).toFixed(asset.size>1024*1024?1:2)} MB`:''}</p><div className="asset-actions"><button title="Favorite" onClick={()=>onPatch({favorite:!asset.favorite})}><Star size={13} fill={asset.favorite?'currentColor':'none'}/></button>{(href||asset.source==='studio')&&<button title="Open" onClick={open}><ExternalLink size={13}/></button>}{blobUrl&&<button title="Download" onClick={save}><Download size={13}/></button>}<button title={asset.archived?'Restore':'Archive'} onClick={()=>onPatch({archived:!asset.archived})}><Archive size={13}/></button><button title="Delete" onClick={onDelete}><Trash2 size={13}/></button></div></SpatialSurface>;
+  async function relink(file?:File){ if(!file||!asset.blobKey)return; try{ await putAssetBlob(asset.blobKey,file); onPatch({size:file.size,mime:file.type||asset.mime}); const url=URL.createObjectURL(file); setBlobUrl(url); setBlobState('present'); }catch{ setBlobState('error'); } finally{ if(relinkRef.current)relinkRef.current.value=''; } }
+  const fileMissing = asset.blobKey!==undefined && (blobState==='missing'||blobState==='error');
+  return <SpatialSurface as="article" group="vault-assets" spatialId={asset.id} spatialDraggable={spatial} onSpatialJoin={onBundle} className={`asset-card source-${asset.source}`}><div className="asset-preview">{asset.kind==='image'&&blobUrl?<img src={blobUrl} alt=""/>:asset.kind==='audio'&&blobUrl?<audio controls src={blobUrl}/>:asset.kind==='video'&&blobUrl?<video controls src={blobUrl}/>:<I/>}</div><small>{asset.kind.toUpperCase()} · {asset.source.toUpperCase()}</small><h3>{asset.name}</h3><p>{incidentName??'UNASSIGNED'}{asset.size?` · ${(asset.size/1024/1024).toFixed(asset.size>1024*1024?1:2)} MB`:''}</p>{fileMissing&&<div className="asset-missing" role="alert"><b>FILE MISSING</b><span>{blobState==='error'?'The stored file could not be read on this device.':'This asset was restored without its file (older backup or another device).'} Re-link the original file or remove the asset.</span><input ref={relinkRef} type="file" hidden onChange={e=>void relink(e.target.files?.[0])}/><button onClick={()=>relinkRef.current?.click()}>RE-LINK FILE</button><button onClick={onDelete}>REMOVE</button></div>}<div className="asset-actions"><button title="Favorite" onClick={()=>onPatch({favorite:!asset.favorite})}><Star size={13} fill={asset.favorite?'currentColor':'none'}/></button>{(href||asset.source==='studio')&&<button title="Open" onClick={open}><ExternalLink size={13}/></button>}{blobUrl&&<button title="Download" onClick={save}><Download size={13}/></button>}<button title={asset.archived?'Restore':'Archive'} onClick={()=>onPatch({archived:!asset.archived})}><Archive size={13}/></button><button title="Delete" onClick={onDelete}><Trash2 size={13}/></button></div></SpatialSurface>;
 }
 
 function Empty({label,detail}:{label:string;detail:string}) { return <div className="xf-empty"><Sparkles size={22}/><b>{label}</b><p>{detail}</p></div>; }
