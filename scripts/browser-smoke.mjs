@@ -11,11 +11,11 @@ const waitSpatialSettled = async () => {
 };
 
 const check = async (label, fn) => {
-  try { await fn(); console.log(`PASS: ${label}`); }
-  catch (error) { failures.push(`${label}: ${error?.message || error}`); console.error(`FAIL: ${label}`); }
+  try { await fn(); console.log(`PASS: ${label}`); console.log(`::notice::BROWSER-SMOKE PASS: ${label}`); }
+  catch (error) { failures.push(`${label}: ${error?.message || error}`); console.error(`FAIL: ${label}`); console.error(`::error::BROWSER-SMOKE FAIL: ${label}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`); }
 };
 
-page.on('pageerror', error => failures.push(`pageerror: ${error.message}`));
+page.on('pageerror', error => { failures.push(`pageerror: ${error.message}`); console.error(`::error::BROWSER-SMOKE PAGEERROR: ${String(error.message).replace(/\s+/g, ' ').slice(0, 400)}`); });
 
 await check('main shell loads', async () => {
   await page.goto(base, { waitUntil: 'networkidle' });
