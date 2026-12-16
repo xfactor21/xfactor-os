@@ -53,7 +53,7 @@ await check('global Normal Plasma Matter control renders true spatial surfaces f
   const control = page.getByLabel('Global spatial display mode');
   await control.waitFor();
   try {
-    await page.getByRole('button', { name: 'PLASMA', exact: true }).click();
+    await page.locator('.xf-global-spatial-modes button.plasma').click();
     await page.locator('.xf-root.xf-plasma-mode').waitFor();
     await waitSpatialSettled();
     const floorSurface = page.locator('.xf-root.xf-plasma-mode .xf-shard.xf-true-spatial.plasma-panel').first();
@@ -80,14 +80,14 @@ await check('global Normal Plasma Matter control renders true spatial surfaces f
     if (plasmaVisual.mainFilter !== 'none') throw new Error('main content creates a stacking context that can trap text under the Plasma canvas');
     if (plasmaVisual.contentOpacity !== '1' || plasmaVisual.contentVisibility !== 'visible') throw new Error('Plasma content plane is visually suppressed');
 
-    await page.getByRole('button', { name: /MATTER/i }).click();
+    await page.locator('.xf-global-spatial-modes button.matter').click();
     await page.locator('.xf-root.xf-matter-mode').waitFor();
     await waitSpatialSettled();
     await page.locator('.xf-root.xf-matter-mode .xf-shard.xf-true-spatial.plasma-panel').first().waitFor();
   } finally {
     const spatial = page.locator('.xf-root.xf-plasma-mode, .xf-root.xf-matter-mode');
     if (await spatial.count()) {
-      await page.getByRole('button', { name: 'NORMAL', exact: true }).click();
+      await page.locator('.xf-global-spatial-modes button.normal').click();
       await waitSpatialSettled();
       await spatial.waitFor({ state: 'detached', timeout: 10000 });
     }
@@ -101,7 +101,9 @@ await check('Hotwire signal capture works', async () => {
   await hotwire.fill('browser smoke liquid pair');
   await page.getByRole('button', { name: 'NOTE', exact: true }).click();
   await page.keyboard.press('Control+J');
-  await page.getByText('browser smoke thought').waitFor();
+  // Phase 3 activity surfaces also render the capture text; assert on the
+  // Signal editor itself rather than any matching text node.
+  await page.waitForFunction(() => [...document.querySelectorAll('.signal-row textarea, .signal-row-full textarea')].some(el => el.value === 'browser smoke thought'));
 });
 
 await check('Command Deck routes to Vault', async () => {
@@ -163,7 +165,7 @@ await check('Signal Plasma mode is reversible, physical, and creates durable org
   const originalText = await original.inputValue();
 
   try {
-    await page.getByRole('button', { name: /PLASMA/i }).click();
+    await page.locator('.xf-global-spatial-modes button.plasma').click();
     await page.locator('.xf-root.xf-plasma-mode').waitFor();
     await waitSpatialSettled();
     const notes = page.locator('.xf-plasma-note');
@@ -208,7 +210,7 @@ await check('Signal Plasma mode is reversible, physical, and creates durable org
     await plasmaEditor.fill(originalText + ' // PLASMA SAFE');
   } finally {
     if (await page.locator('.xf-root.xf-plasma-mode').count()) {
-      await page.getByRole('button', { name: 'NORMAL', exact: true }).click();
+      await page.locator('.xf-global-spatial-modes button.normal').click();
       await waitSpatialSettled();
       await page.locator('.xf-root.xf-plasma-mode').waitFor({ state: 'detached', timeout: 10000 });
     }
@@ -225,7 +227,7 @@ await check('Signal Matter mode uses canonical Signal data', async () => {
   await input.fill('open signal');
   await input.press('Enter');
   try {
-    await page.getByRole('button', { name: /MATTER/i }).click();
+    await page.locator('.xf-global-spatial-modes button.matter').click();
     await page.locator('.xf-root.xf-matter-mode').waitFor();
     await waitSpatialSettled();
     await page.getByText('THOUGHTS HAVE WEIGHT NOW.').waitFor();
@@ -238,7 +240,7 @@ await check('Signal Matter mode uses canonical Signal data', async () => {
       // Floor acceptance already exercises a real pointer click. Here the goal is
       // deterministic teardown under GPU load, so avoid Playwright actionability
       // waiting on continuously animated material geometry.
-      await page.getByRole('button', { name: 'NORMAL' }).dispatchEvent('click');
+      await page.locator('.xf-global-spatial-modes button.normal').dispatchEvent('click');
       await waitSpatialSettled();
       await page.locator('.xf-root.xf-matter-mode').waitFor({ state: 'detached', timeout: 10000 });
     }
