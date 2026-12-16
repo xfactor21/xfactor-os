@@ -5,6 +5,7 @@ import type { SymmetryMode } from './DrawEngine';
 import type { BlendMode, BrushSettings, BrushType, DrawDocument } from '../types';
 import Icon from '../../../design-system/icons/Icon';
 import type { IconName } from '../../../design-system/icons/registry';
+import { safeSetItem } from '../../../xfactor/safeStorage';
 
 type Tool = 'brush' | 'eraser' | 'marquee' | 'lasso' | 'wand' | 'fill' | 'eyedropper' | 'gradient' | 'clone' | 'smudge' | 'heal' | 'text';
 
@@ -36,7 +37,7 @@ function loadPresets(): BrushPreset[] {
 }
 function savePresets(list: BrushPreset[]) {
   try {
-    localStorage.setItem(PRESET_KEY, JSON.stringify(list));
+    safeSetItem(PRESET_KEY, JSON.stringify(list));
   } catch {
     /* best-effort */
   }
@@ -134,7 +135,7 @@ export default function DrawPaint({ boardId, onExit }: { boardId: string; onExit
       const eng = engineRef.current;
       if (!eng) return;
       try {
-        localStorage.setItem(docKey(boardId), JSON.stringify(eng.toDocument(swatches)));
+        safeSetItem(docKey(boardId), JSON.stringify(eng.toDocument(swatches)));
       } catch {
         // localStorage quota exceeded on a large multi-layer painting —
         // non-fatal, the Captain just won't get autosave for this edit.

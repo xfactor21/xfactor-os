@@ -1,3 +1,5 @@
+import { safeSetItem, type SafeSetResult } from './safeStorage';
+
 export type SpatialFxLevel = 'full' | 'balanced' | 'reduced';
 export type WorkbenchViewMode = 'cockpit' | 'code-focus' | 'preview-focus';
 
@@ -48,10 +50,11 @@ export function loadM6Settings(): M6Settings {
   }
 }
 
-export function saveM6Settings(settings: M6Settings) {
-  localStorage.setItem(M6_SETTINGS_KEY, JSON.stringify(settings));
+export function saveM6Settings(settings: M6Settings): SafeSetResult {
+  const result = safeSetItem(M6_SETTINGS_KEY, JSON.stringify(settings));
   applyM6Settings(settings);
   window.dispatchEvent(new CustomEvent('xfactor:m6-settings', { detail: settings }));
+  return result;
 }
 
 export function applyM6Settings(settings = loadM6Settings()) {

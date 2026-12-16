@@ -1,3 +1,4 @@
+import { safeSetItem } from '../../xfactor/safeStorage';
 /**
  * Room Overhaul Batch 3 — Projects "classes" + dashboard widget layout.
  *
@@ -48,7 +49,7 @@ function readJson<T>(key: string, fallback: T): T {
 }
 function writeJson(key: string, value: unknown) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    safeSetItem(key, JSON.stringify(value));
   } catch {
     /* best-effort — a full/blocked localStorage shouldn't crash the room */
   }

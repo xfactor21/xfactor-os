@@ -1,11 +1,42 @@
 import { useEffect, useState } from 'react';
-import { Command, Gauge, MonitorCog, RotateCcw, Settings2, Sparkles, Type } from 'lucide-react';
+import { Command, Gauge, HardDrive, MonitorCog, RotateCcw, Settings2, Sparkles, Type } from 'lucide-react';
 import { DEFAULT_M6_SETTINGS, loadM6Settings, saveM6Settings, type M6Settings } from './m6Settings';
+import { countAssetBlobs, storageEstimate } from './assetStore';
+import { storageFailureMessage } from './safeStorage';
+import { WORKSPACE_STORAGE_KEY } from './store';
 
 export default function SettingsRoom() {
   const [settings, setSettings] = useState<M6Settings>(loadM6Settings);
+  const [saveError, setSaveError] = useState<string>();
+  const [storageInfo, setStorageInfo] = useState<{ usageMb?: string; quotaMb?: string; vaultFiles?: number; workspaceKb?: string }>({});
 
-  useEffect(() => { saveM6Settings(settings); }, [settings]);
+  useEffect(() => {
+    const result = saveM6Settings(settings);
+    setSaveError(result.ok ? undefined : storageFailureMessage(result.reason));
+  }, [settings]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const [estimate, vaultFiles] = await Promise.all([
+        storageEstimate(),
+        countAssetBlobs().catch(() => undefined),
+      ]);
+      if (cancelled) return;
+      let workspaceKb: string | undefined;
+      try {
+        const raw = localStorage.getItem(WORKSPACE_STORAGE_KEY);
+        if (raw) workspaceKb = `${Math.max(1, Math.round(raw.length / 1024))} KB`;
+      } catch { /* readout only */ }
+      setStorageInfo({
+        usageMb: estimate ? (estimate.usage / 1024 / 1024).toFixed(1) : undefined,
+        quotaMb: estimate ? (estimate.quota / 1024 / 1024).toFixed(0) : undefined,
+        vaultFiles,
+        workspaceKb,
+      });
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const patch = <K extends keyof M6Settings>(key: K, value: M6Settings[K]) =>
     setSettings(current => ({ ...current, [key]: value }));
@@ -48,6 +79,19 @@ export default function SettingsRoom() {
           ['code-focus','CODE FOCUS'],
           ['preview-focus','PREVIEW FOCUS'],
         ] as const).map(([value,label]) => <button className={settings.workbenchView===value?'active':''} key={value} onClick={() => patch('workbenchView', value)}>{label}</button>)}</div>
+      </section>
+
+      <section className="m6-setting-card wide">
+        <div className="m6-setting-title"><HardDrive/><div><b>STORAGE</b><span>What this device is holding, measured — not guessed.</span></div></div>
+        {saveError && <p role="alert">{saveError}</p>}
+        <p>
+          {storageInfo.usageMb !== undefined
+            ? <>Browser storage in use: <strong>{storageInfo.usageMb} MB</strong> of <strong>{storageInfo.quotaMb} MB</strong> available. </>
+            : <>Browser storage estimate is not available in this context. </>}
+          {storageInfo.vaultFiles !== undefined && <>Vault files stored locally: <strong>{storageInfo.vaultFiles}</strong>. </>}
+          {storageInfo.workspaceKb && <>Workspace metadata: <strong>{storageInfo.workspaceKb}</strong>.</>}
+        </p>
+        <p>Backups from the Tape room include Vault files. If storage fills up, export a backup, then remove Vault files you no longer need.</p>
       </section>
 
       <section className="m6-setting-card wide m6-settings-note">

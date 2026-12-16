@@ -13,6 +13,7 @@ import Animation from './Animation';
 import VectorEditor from './VectorEditor';
 import DiagramEditor from './DiagramEditor';
 import MoodboardEditor from './MoodboardEditor';
+import { safeSetItem } from '../../xfactor/safeStorage';
 import PresentationEditor from './PresentationEditor';
 import IconDesignEditor from './IconDesignEditor';
 import ImageConverter from './tools/ImageConverter';
@@ -90,7 +91,7 @@ function seedFromLegacyIfNeeded(): StudioBoard[] {
   const board = createBoard('Imported Legacy Board', 'wireframe');
   seedBoardId = board.id;
   try {
-    localStorage.setItem(`xos-studio-wf-${board.id}`, legacy);
+    safeSetItem(`xos-studio-wf-${board.id}`, legacy);
   } catch {
     /* best-effort legacy migration */
   }

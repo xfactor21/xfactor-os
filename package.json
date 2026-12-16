@@ -12,7 +12,8 @@
     "sync-version": "node scripts/sync-version.mjs",
     "version": "node scripts/sync-version.mjs && git add src-tauri/tauri.conf.json src-tauri/Cargo.toml",
     "test:release": "node scripts/release-smoke.mjs && node scripts/tauri-permissions-smoke.mjs && node scripts/m2-pure-tests.mjs && node scripts/plasma-pure-tests.mjs && node scripts/m3-spatial-pure-tests.mjs && node scripts/m4-workbench-pure-tests.mjs && node scripts/m5-true-spatial-pure-tests.mjs && node scripts/m6-liquid-body-pure-tests.mjs && node scripts/pwa-pure-tests.mjs && node scripts/fabrix-pure-tests.mjs && node scripts/startup-spatial-pure-tests.mjs",
-    "test:cloud-live": "node scripts/cloud-sync-live-acceptance.mjs"
+    "test:cloud-live": "node scripts/cloud-sync-live-acceptance.mjs",
+    "test:unit": "vitest run"
   },
   "dependencies": {
     "@bjorn3/browser_wasi_shim": "^0.4.2",
@@ -22,6 +23,7 @@
     "@codemirror/lang-python": "^6.2.1",
     "@codemirror/state": "^6.7.1",
     "@codemirror/view": "^6.43.6",
+    "@cruxgarden/plasma-ui": "0.7.0",
     "@php-wasm/universal": "^3.1.45",
     "@react-three/drei": "^10.7.7",
     "@react-three/fiber": "^9.6.1",
@@ -51,8 +53,7 @@
     "react-dom": "^19.2.7",
     "tailwindcss": "^4.3.2",
     "three": "^0.185.1",
-    "zustand": "^5.0.14",
-    "@cruxgarden/plasma-ui": "0.7.0"
+    "zustand": "^5.0.14"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.11.4",
@@ -61,8 +62,14 @@
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
+    "fake-indexeddb": "^6.2.9",
     "oxlint": "^1.71.0",
     "typescript": "~6.0.2",
-    "vite": "^8.1.1"
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.0",
+    "ws": "^8.23.0"
   }
 }

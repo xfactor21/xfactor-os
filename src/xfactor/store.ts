@@ -1,4 +1,4 @@
-import type { ActivityEvent, Asset, AssetSource, Incident, IncidentPriority, IncidentStatus, Pile, Position, SavedLayout, Signal, SignalType, SpatialBundle, SpatialEntityKind, WorkspaceState } from './domain';
+import type { ActivityEvent, Asset, AssetSource, Incident, IncidentPriority, IncidentStatus, Pile, Position, SavedLayout, Signal, SignalType, SpatialBundle, SpatialEntityKind, Tombstone, TombstoneKind, WorkspaceState } from './domain';
 
 export const WORKSPACE_STORAGE_KEY = 'xfactor-os-workspace-v2';
 const KEY = WORKSPACE_STORAGE_KEY;
@@ -18,6 +18,40 @@ const signalType = (value: unknown): SignalType => value === 'task' || value ===
 const assetKind = (value: unknown): Asset['kind'] => value === 'image' || value === 'audio' || value === 'video' || value === 'document' || value === 'code' || value === 'link' || value === 'studio' || value === 'other' ? value : 'other';
 const assetSource = (value: unknown): AssetSource => value === 'file' || value === 'studio' || value === 'reference' ? value : 'reference';
 
+export const CURRENT_SCHEMA_VERSION = 2;
+export const TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+export const QUARANTINE_PREFIX = `${KEY}.corrupt-`;
+const QUARANTINE_DISMISSED_KEY = `${KEY}.quarantine-dismissed`;
+
+/**
+ * Schema migration registry. Each entry migrates a payload FROM its key
+ * version TO the next. The v2 -> v3 entry is a registered no-op stub: when
+ * CURRENT_SCHEMA_VERSION becomes 3, real v3 migrations land here and old
+ * payloads migrate instead of hitting the corrupt-workspace path.
+ */
+export const WORKSPACE_MIGRATIONS: Record<number, (value: Record<string, unknown>) => Record<string, unknown>> = {
+  1: value => ({ ...value, schemaVersion: 2 }),
+  2: value => ({ ...value }),
+};
+
+/** Migrate a parsed payload up to CURRENT_SCHEMA_VERSION, or null if it has no usable version. */
+export function migrateWorkspacePayload(value: unknown): Record<string, unknown> | null {
+  if (!isRecord(value)) return null;
+  // A payload with no numeric schema version is not a known workspace
+  // shape; it must fail validation (and quarantine on load), not be
+  // silently treated as v1 and normalized into an empty workspace.
+  if (typeof value.schemaVersion !== 'number') return null;
+  let version = value.schemaVersion;
+  let current: Record<string, unknown> = value;
+  while (version < CURRENT_SCHEMA_VERSION) {
+    const migrate = WORKSPACE_MIGRATIONS[version];
+    if (!migrate) return null;
+    current = migrate(current);
+    version += 1;
+  }
+  return current;
+}
+
 export function freshWorkspace(): WorkspaceState {
   return {
     schemaVersion:2,
@@ -30,6 +64,7 @@ export function freshWorkspace(): WorkspaceState {
     positions:{},
     savedLayouts:[],
     spatialBundles:[],
+    tombstones:[],
     selectedIncidentId:undefined,
   };
 }
@@ -60,7 +95,28 @@ function normalizeIncident(value: unknown): Incident | null {
 
 function normalizePile(value: unknown): Pile | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
-  return { id:value.id, name:text(value.name,'NEW PILE').slice(0,240), stamp:text(value.stamp,'CONTROLLED MESS').slice(0,160), collapsed:bool(value.collapsed), createdAt:finite(value.createdAt,now()) };
+  const createdAt = finite(value.createdAt,now());
+  return { id:value.id, name:text(value.name,'NEW PILE').slice(0,240), stamp:text(value.stamp,'CONTROLLED MESS').slice(0,160), collapsed:bool(value.collapsed), createdAt, updatedAt:finite(value.updatedAt,createdAt) };
+}
+
+const tombstoneKind = (value: unknown): TombstoneKind | null => value === 'incident' || value === 'signal' || value === 'asset' || value === 'pile' ? value : null;
+function normalizeTombstone(value: unknown): Tombstone | null {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
+  const kind = tombstoneKind(value.kind);
+  if (!kind) return null;
+  return { kind, id:value.id, deletedAt:finite(value.deletedAt,now()) };
+}
+
+/** Drop tombstones older than the 90-day retention window; keep the newest per entity. */
+export function pruneTombstones(tombstones: Tombstone[], at: number = now()): Tombstone[] {
+  const newest = new Map<string, Tombstone>();
+  for (const tombstone of tombstones) {
+    if (at - tombstone.deletedAt > TOMBSTONE_RETENTION_MS) continue;
+    const key = `${tombstone.kind}:${tombstone.id}`;
+    const existing = newest.get(key);
+    if (!existing || tombstone.deletedAt > existing.deletedAt) newest.set(key, tombstone);
+  }
+  return [...newest.values()].sort((a,b)=>b.deletedAt-a.deletedAt).slice(0,1000);
 }
 
 function normalizeSignal(value: unknown): Signal | null {
@@ -164,12 +220,13 @@ export function workspaceClock(state: WorkspaceState): number {
   return Math.max(
     0, state.updatedAt || 0,
     ...state.incidents.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...state.piles.map(item => item.createdAt),
+    ...state.piles.flatMap(item => [item.createdAt, item.updatedAt]),
     ...state.signals.flatMap(item => [item.createdAt, item.updatedAt]),
     ...state.assets.flatMap(item => [item.createdAt, item.updatedAt]),
     ...state.activity.map(item => item.createdAt),
     ...state.savedLayouts.map(item => item.createdAt),
     ...state.spatialBundles.flatMap(item => [item.createdAt,item.updatedAt]),
+    ...(state.tombstones ?? []).map(item => item.deletedAt),
   );
 }
 
@@ -193,28 +250,49 @@ export function normalizeWorkspace(value: unknown): WorkspaceState | null {
     members: bundle.members.filter(member => member.kind === 'incident' ? incidentIds.has(member.id) : member.kind === 'signal' ? signals.some(signal => signal.id === member.id) : member.kind === 'asset' ? assets.some(asset => asset.id === member.id) : true),
     pileId: bundle.pileId && pileIds.has(bundle.pileId) ? bundle.pileId : undefined,
   })).filter(bundle => bundle.members.length >= 2);
+  const tombstones = pruneTombstones((Array.isArray(value.tombstones) ? value.tombstones : []).map(normalizeTombstone).filter((v): v is Tombstone => Boolean(v)));
+  const tombstoneFor = (kind: TombstoneKind, id: string) => tombstones.find(t => t.kind === kind && t.id === id);
+  // A tombstone deletes its entity unless the entity was edited after the
+  // deletion (a genuine resurrection, e.g. restored on another client).
+  const liveIncidents = cleanIncidents.filter(i => { const t = tombstoneFor('incident', i.id); return !t || i.updatedAt > t.deletedAt; });
+  const liveIncidentIds = new Set(liveIncidents.map(i=>i.id));
+  const livePiles = piles.filter(pl => { const t = tombstoneFor('pile', pl.id); return !t || pl.updatedAt > t.deletedAt; });
+  const livePileIds = new Set(livePiles.map(pl=>pl.id));
+  const liveSignals = signals.filter(sg => { const t = tombstoneFor('signal', sg.id); return (!t || sg.updatedAt > t.deletedAt); }).map(sg=>({...sg,incidentId:sg.incidentId && liveIncidentIds.has(sg.incidentId) ? sg.incidentId : undefined}));
+  const liveAssets = assets.filter(a => { const t = tombstoneFor('asset', a.id); return (!t || a.updatedAt > t.deletedAt); }).map(a=>({...a,incidentId:a.incidentId && liveIncidentIds.has(a.incidentId) ? a.incidentId : undefined}));
+  const liveActivity = activity.map(a=>({...a,incidentId:a.incidentId && liveIncidentIds.has(a.incidentId) ? a.incidentId : undefined}));
+  const livePositions: Record<string,Position> = {};
+  for (const [id,pos] of Object.entries(separatedPositions)) if (liveIncidentIds.has(id)) livePositions[id]=pos;
+  const liveBundles = spatialBundles.map(bundle => ({
+    ...bundle,
+    members: bundle.members.filter(member => member.kind === 'incident' ? liveIncidentIds.has(member.id) : member.kind === 'signal' ? liveSignals.some(signal => signal.id === member.id) : member.kind === 'asset' ? liveAssets.some(asset => asset.id === member.id) : true),
+    pileId: bundle.pileId && livePileIds.has(bundle.pileId) ? bundle.pileId : undefined,
+  })).filter(bundle => bundle.members.length >= 2);
+  const finalIncidents = liveIncidents.map(i=>({...i,pileIds:i.pileIds.filter(id=>livePileIds.has(id)),relatedIncidentIds:i.relatedIncidentIds.filter(id=>liveIncidentIds.has(id)&&id!==i.id)}));
   const updatedAt = Math.max(
     0, finite(value.updatedAt, 0),
-    ...cleanIncidents.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...piles.map(item => item.createdAt),
-    ...signals.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...assets.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...activity.map(item => item.createdAt),
+    ...finalIncidents.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...livePiles.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...liveSignals.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...liveAssets.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...liveActivity.map(item => item.createdAt),
     ...savedLayouts.map(item => item.createdAt),
-    ...spatialBundles.flatMap(item => [item.createdAt,item.updatedAt]),
+    ...liveBundles.flatMap(item => [item.createdAt,item.updatedAt]),
+    ...tombstones.map(item => item.deletedAt),
   );
   return {
     schemaVersion:2,
     updatedAt,
-    incidents:cleanIncidents,
-    piles,
-    signals,
-    assets,
-    activity:activity.slice(0,5000),
-    positions:separatedPositions,
+    incidents:finalIncidents,
+    piles:livePiles,
+    signals:liveSignals,
+    assets:liveAssets,
+    activity:liveActivity.slice(0,5000),
+    positions:livePositions,
     savedLayouts:savedLayouts.slice(0,50),
-    spatialBundles:spatialBundles.slice(0,200),
-    selectedIncidentId:typeof value.selectedIncidentId === 'string' && incidentIds.has(value.selectedIncidentId) ? value.selectedIncidentId : undefined,
+    spatialBundles:liveBundles.slice(0,200),
+    tombstones,
+    selectedIncidentId:typeof value.selectedIncidentId === 'string' && liveIncidentIds.has(value.selectedIncidentId) ? value.selectedIncidentId : undefined,
   };
 }
 
@@ -240,17 +318,120 @@ function migrateLegacy(): WorkspaceState | null {
   } catch { return null; }
 }
 
-export function loadWorkspace(): WorkspaceState {
+/**
+ * Lenient normalization for recovery: coerce a damaged-but-parseable payload
+ * into the current schema shape (missing arrays become empty, the schema
+ * version is stamped current) and then run the strict normalizer. Used by
+ * the quarantine "Attempt restore" action — never on the normal load path.
+ */
+export function normalizeWorkspaceLenient(value: unknown): WorkspaceState | null {
+  if (!isRecord(value)) return null;
+  const coerced: Record<string, unknown> = {
+    ...value,
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    incidents: Array.isArray(value.incidents) ? value.incidents : [],
+    piles: Array.isArray(value.piles) ? value.piles : [],
+    signals: Array.isArray(value.signals) ? value.signals : [],
+    assets: Array.isArray(value.assets) ? value.assets : [],
+    activity: Array.isArray(value.activity) ? value.activity : [],
+    positions: isRecord(value.positions) ? value.positions : {},
+    savedLayouts: Array.isArray(value.savedLayouts) ? value.savedLayouts : [],
+    spatialBundles: Array.isArray(value.spatialBundles) ? value.spatialBundles : [],
+    tombstones: Array.isArray(value.tombstones) ? value.tombstones : [],
+  };
+  return normalizeWorkspace(coerced);
+}
+
+export interface WorkspaceRecovery {
+  /** localStorage key holding the quarantined raw payload, or null if the quarantine write itself failed (raw is still carried here). */
+  quarantineKey: string | null;
+  raw: string;
+  reason: 'parse' | 'schema' | 'previous';
+}
+
+export interface LoadedWorkspace {
+  workspace: WorkspaceState;
+  recovery?: WorkspaceRecovery;
+}
+
+function writeQuarantine(raw: string): string | null {
+  const key = `${QUARANTINE_PREFIX}${now()}`;
   try {
-    const raw = localStorage.getItem(KEY);
-    if (raw) {
-      const clean = normalizeWorkspace(JSON.parse(raw));
-      if (clean) return clean;
+    localStorage.setItem(key, raw);
+    return localStorage.getItem(key) === raw ? key : null;
+  } catch {
+    return null;
+  }
+}
+
+function latestQuarantineKey(): string | null {
+  try {
+    let latest: string | null = null;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      // Quarantine keys are prefix + numeric timestamp; anything else under
+      // the prefix (e.g. bookkeeping keys) is not a quarantine.
+      if (key && key.startsWith(QUARANTINE_PREFIX) && /^\d+$/.test(key.slice(QUARANTINE_PREFIX.length)) && (!latest || key > latest)) latest = key;
     }
-  } catch { /* fall through */ }
+    return latest;
+  } catch {
+    return null;
+  }
+}
+
+export function getQuarantineRaw(quarantineKey: string): string | null {
+  try { return localStorage.getItem(quarantineKey); } catch { return null; }
+}
+
+/** Hide the recovery banner for this quarantine without deleting the quarantined data. */
+export function dismissQuarantine(quarantineKey: string | null): void {
+  if (!quarantineKey) return;
+  try { localStorage.setItem(QUARANTINE_DISMISSED_KEY, quarantineKey); } catch { /* banner may reappear; data is safe either way */ }
+}
+
+function pendingRecovery(): WorkspaceRecovery | undefined {
+  const key = latestQuarantineKey();
+  if (!key) return undefined;
+  try {
+    if (localStorage.getItem(QUARANTINE_DISMISSED_KEY) === key) return undefined;
+    const raw = localStorage.getItem(key);
+    return raw === null ? undefined : { quarantineKey: key, raw, reason: 'previous' };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Load the workspace, quarantining a corrupt payload instead of silently
+ * replacing it. The raw bytes are copied verbatim to
+ * `xfactor-os-workspace-v2.corrupt-<timestamp>` BEFORE any fresh workspace
+ * exists, so the mount-time save can never destroy the only copy. If the
+ * quarantine write itself fails, the raw payload is still returned in
+ * `recovery.raw` so the UI can offer an export from memory.
+ */
+export function loadWorkspaceWithRecovery(): LoadedWorkspace {
+  let raw: string | null = null;
+  try { raw = localStorage.getItem(KEY); } catch { /* storage unavailable; fresh below */ }
+  if (raw) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      const quarantineKey = writeQuarantine(raw);
+      return { workspace: freshWorkspace(), recovery: { quarantineKey, raw, reason: 'parse' } };
+    }
+    const clean = normalizeWorkspace(migrateWorkspacePayload(parsed) ?? parsed);
+    if (clean) return { workspace: clean, recovery: pendingRecovery() };
+    const quarantineKey = writeQuarantine(raw);
+    return { workspace: freshWorkspace(), recovery: { quarantineKey, raw, reason: 'schema' } };
+  }
   const migrated = migrateLegacy();
-  if (migrated) { saveWorkspace(migrated); return migrated; }
-  return freshWorkspace();
+  if (migrated) { saveWorkspace(migrated); return { workspace: migrated, recovery: pendingRecovery() }; }
+  return { workspace: freshWorkspace(), recovery: pendingRecovery() };
+}
+
+export function loadWorkspace(): WorkspaceState {
+  return loadWorkspaceWithRecovery().workspace;
 }
 
 export function saveWorkspace(state: WorkspaceState): boolean {
@@ -268,14 +449,14 @@ export function exportWorkspace(state: WorkspaceState): string {
 export function importWorkspace(raw: string): WorkspaceState | null {
   try {
     const parsed=JSON.parse(raw) as unknown;
-    if (isRecord(parsed) && 'workspace' in parsed) return normalizeWorkspace(parsed.workspace);
-    return normalizeWorkspace(parsed);
+    const payload = isRecord(parsed) && 'workspace' in parsed ? parsed.workspace : parsed;
+    return normalizeWorkspace(migrateWorkspacePayload(payload) ?? payload);
   } catch { return null; }
 }
 
 export function event(type:string,label:string,incidentId?:string): ActivityEvent { return {id:uid(),type,label,incidentId,createdAt:now()}; }
 export function newIncident(name='UNNAMED INCIDENT'): Incident { return {id:uid(),name,kind:'NEW / UNKNOWN',tagline:'It exists now. Figure out what it wants.',description:'',nextMove:'',heat:50,open:0,done:0,status:'FERAL',priority:'MEDIUM',tags:['new'],pileIds:[],relatedIncidentIds:[],archived:false,createdAt:now(),updatedAt:now()}; }
-export function newPile(name='NEW PILE'): Pile { return {id:uid(),name,stamp:'CONTROLLED MESS',collapsed:false,createdAt:now()}; }
+export function newPile(name='NEW PILE'): Pile { const ts=now(); return {id:uid(),name,stamp:'CONTROLLED MESS',collapsed:false,createdAt:ts,updatedAt:ts}; }
 export function newSignal(textValue:string,type:SignalType='spark',incidentId?:string): Signal { const ts=now(); return {id:uid(),text:textValue,type,incidentId,pinned:false,done:false,createdAt:ts,updatedAt:ts}; }
 export function newAsset(name:string, kind:Asset['kind']='other', uri?:string, incidentId?:string, source:AssetSource='reference'): Asset { const ts=now(); return {id:uid(),name,kind,source,uri,incidentId,tags:[],favorite:false,archived:false,createdAt:ts,updatedAt:ts}; }
 export function newLayout(name:string, positions:Record<string,Position>): SavedLayout { return {id:uid(),name,positions:typeof structuredClone === 'function' ? structuredClone(positions) : JSON.parse(JSON.stringify(positions)) as Record<string,Position>,createdAt:now()}; }
