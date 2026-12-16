@@ -26,6 +26,8 @@ vi.mock('../stores/authStore', () => ({
 }));
 
 import ChaosDeck from './ChaosDeck';
+import { APP_VERSION } from './buildInfo';
+import { markWhatsNewSeen } from './whatsNew';
 
 function stubMatchMedia() {
   Object.defineProperty(window, 'matchMedia', {
@@ -50,6 +52,9 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   // Keep the first-run tutorial out of these tests.
   localStorage.setItem('xfactor-os-tutorial-v1', 'complete');
+  // Seeded-workspace tests are upgrades; mark What's New seen so its
+  // dialog does not trap focus over the surface under test.
+  markWhatsNewSeen(APP_VERSION);
 });
 
 afterEach(() => cleanup());
@@ -416,5 +421,28 @@ describe('ChaosDeck Phase 4 integration', () => {
     vaultSearch.focus();
     fireEvent.keyDown(vaultSearch, { key: '1' });
     expect(screen.getByText('BURY IT WITH COORDINATES.')).toBeTruthy();
+  });
+});
+
+
+describe("What's New dialog (Phase 5)", () => {
+  it('shows once to an upgrading user and dismisses permanently', async () => {
+    const { freshWorkspace, saveWorkspace } = await import('./store');
+    saveWorkspace(freshWorkspace());
+    localStorage.removeItem('xfactor-os-whats-new-seen');
+    const first = render(<ChaosDeck />);
+    const dialog = await screen.findByRole('dialog', { name: /What's new/i });
+    expect(dialog.textContent).toContain('Backups now include your files');
+    fireEvent.click(screen.getByText('GOT IT'));
+    expect(screen.queryByRole('dialog', { name: /What's new/i })).toBeNull();
+    first.unmount();
+    render(<ChaosDeck />);
+    expect(screen.queryByRole('dialog', { name: /What's new/i })).toBeNull();
+  });
+
+  it('never shows on a fresh install', async () => {
+    render(<ChaosDeck />);
+    await screen.findByText(/CONTROLLED CHAOS SYSTEM/);
+    expect(screen.queryByRole('dialog', { name: /What's new/i })).toBeNull();
   });
 });

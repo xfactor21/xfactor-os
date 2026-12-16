@@ -8,6 +8,7 @@ import {
   listRestorePoints, rollbackToRestorePoint, type RestorePointMeta,
 } from './restorePoints';
 import { liveAssets } from './trash';
+import { buildInfo } from './buildInfo';
 
 /** Settings accordion card (Accordion primitive: 180° chevron, 320ms). */
 function SettingCard({ icon, title, detail, wide, children }: { icon: ReactNode; title: string; detail: string; wide?: boolean; children: ReactNode }) {
@@ -37,7 +38,7 @@ export interface SettingsRoomProps {
 }
 
 export default function SettingsRoom(props: SettingsRoomProps) {
-  const { workspace, appVersion = '0.8.2', onRestoreWorkspace, onNotice, onSuccess } = props;
+  const { workspace, appVersion = buildInfo().version, onRestoreWorkspace, onNotice, onSuccess } = props;
   const [settings, setSettings] = useState<M6Settings>(loadM6Settings);
   const [saveError, setSaveError] = useState<string>();
   const [storageInfo, setStorageInfo] = useState<{ usageMb?: string; quotaMb?: string; vaultFiles?: number; workspaceKb?: string }>({});
@@ -218,6 +219,17 @@ export default function SettingsRoom(props: SettingsRoomProps) {
           {storageInfo.workspaceKb && <>Workspace metadata: <strong>{storageInfo.workspaceKb}</strong>.</>}
         </p>
         <p>Backups from the Tape room include Vault files. If storage fills up, export a backup, then remove Vault files you no longer need.</p>
+      </SettingCard>
+
+      <SettingCard icon={<Sparkles/>} title="ABOUT" detail="The exact build you are running." wide>
+        <dl className="xf-about-grid">
+          <div><dt>VERSION</dt><dd>v{buildInfo().version}</dd></div>
+          <div><dt>BUILD</dt><dd>Build {buildInfo().build}</dd></div>
+          <div><dt>COMMIT</dt><dd>{buildInfo().commit}</dd></div>
+          <div><dt>BUILD DATE</dt><dd>{buildInfo().date}</dd></div>
+          <div><dt>RUNTIME</dt><dd>{buildInfo().runtime === 'desktop' ? 'Desktop app' : 'Web'}</dd></div>
+        </dl>
+        <p>Report problems with the version and Build above — they identify this exact release.</p>
       </SettingCard>
 
       <section className="m6-setting-card wide m6-settings-note">

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, AppWindow, Archive, Boxes, Command, Crosshair, Download, ExternalLink, FileJson, FileText, Flame,
-  FolderMinus, FolderPlus, Grip, Hammer, History, Image, Layers3, Link2, Music, Pin, Plus, Radio,
+  Activity, AppWindow, Archive, Boxes, Command, Crosshair, Download, ExternalLink, FileText, Flame,
+  FolderMinus, FolderPlus, Grip, Hammer, History, Image, Layers3, Link2, Music, Plus, Radio,
   RotateCcw, Save, Search, Shuffle, Sparkles, Star, TerminalSquare, Trash2, Undo2, Upload, Video, WifiOff, X, Zap,
   Check, Code2, Eye, EyeOff, SlidersHorizontal, ArrowRightLeft, FolderTree, Globe2, Settings
 } from 'lucide-react';
@@ -24,6 +24,9 @@ import { isEntityTrashed, liveAssets, liveIncidents, liveLayouts, livePiles, liv
 import { createDragSession, rotatedCardBoundsPct, type DragSession } from './drag';
 import { useCommittedField } from './commitField';
 import { validateAccountInput } from './accountValidation';
+import { APP_VERSION, BUILD_LABEL } from './buildInfo';
+import { loadSeenWhatsNewVersion, markWhatsNewSeen, shouldShowWhatsNew, whatsNewFor } from './whatsNew';
+import { safeGetItem } from './safeStorage';
 import { LazyRoom } from '../components/RoomErrorBoundary';
 import { SW_UPDATE_EVENT, applySwUpdate } from '../pwaRuntime';
 import { isTauri } from '../lib/platform';
@@ -49,7 +52,7 @@ import {
   isBackupFileName, isStandaloneDisplay, parseShareParams, shareCaptureText, shouldShowInstallPrompt,
   type BeforeInstallPromptEventLike, type LaunchParamsLike,
 } from './pwaPremium';
-import { SupabaseWorkspaceSyncAdapter } from './syncAdapter';
+import { SupabaseWorkspaceSyncAdapter , canPushWorkspace, syncReadyAfterPull } from './syncAdapter';
 import { useAuthStore } from '../stores/authStore';
 import { supabaseConfigured } from '../lib/supabase';
 import { isEditableTarget, moveActiveIndex, shortcutAllowed } from './a11y';
@@ -67,9 +70,8 @@ import { captureStudioSnapshot, flushStudioAutosaves, restoreStudioSnapshot, stu
 import './xfactor.css';
 import './motion.css';
 
-declare const __XFACTOR_VERSION__: string;
 type View = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'trash' | 'fabrix' | 'files' | 'browser' | 'terminal' | 'settings';
-const BUILD_VERSION = __XFACTOR_VERSION__;
+
 type VaultCategory = 'all'|'browser'|'code'|'images'|'media'|'links'|'studio'|'files';
 
 const assetIcon = (kind: string) => kind === 'image' ? Image : kind === 'audio' ? Music : kind === 'video' ? Video : kind === 'code' ? Code2 : kind === 'studio' ? Hammer : FileText;
@@ -91,6 +93,9 @@ function DeferredRoom({label}:{label:string}) {
 }
 
 export default function ChaosDeck() {
+  const [hadWorkspaceAtBoot] = useState(() => safeGetItem(WORKSPACE_STORAGE_KEY) !== null);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(() => shouldShowWhatsNew({ hadWorkspace: hadWorkspaceAtBoot, seenVersion: loadSeenWhatsNewVersion(), currentVersion: APP_VERSION }));
+  useEffect(() => { if (!hadWorkspaceAtBoot) markWhatsNewSeen(APP_VERSION); }, [hadWorkspaceAtBoot]);
   const [initialLoad] = useState(loadWorkspaceWithRecovery);
   const [ws, setWs] = useState<WorkspaceState>(initialLoad.workspace);
   const [recovery, setRecovery] = useState<WorkspaceRecovery | undefined>(initialLoad.recovery);
@@ -189,7 +194,7 @@ export default function ChaosDeck() {
   useEffect(() => {
     if (!shouldCreateDailyRestorePoint()) return;
     let cancelled = false;
-    void createRestorePoint(ws, 'daily', BUILD_VERSION).then(() => {
+    void createRestorePoint(ws, 'daily', APP_VERSION).then(() => {
       if (!cancelled) markDailyRestorePointTaken();
     }).catch(() => undefined);
     return () => { cancelled = true; };
@@ -303,16 +308,16 @@ export default function ChaosDeck() {
       });
       // Push is enabled ONLY after a successful pull. A failed pull leaves
       // syncReady false so local edits can never overwrite unseen remote work.
-      syncReady.current = true;
+      syncReady.current = syncReadyAfterPull('success');
     }).catch(err => {
       if (syncGeneration.current !== generation) return;
-      syncReady.current = false;
+      syncReady.current = syncReadyAfterPull('failure');
       setCloudError(true);
       console.warn('xFactor.OS cloud pull unavailable',err);
     });
   }, [authUser?.id]);
   useEffect(() => {
-    if (!authUser || !syncReady.current || syncConflictRef.current) return;
+    if (!canPushWorkspace({ signedIn: authUser !== null, syncReady: syncReady.current, conflictPending: Boolean(syncConflictRef.current) }) || !authUser) return;
     const generation = syncGeneration.current;
     const ownerId = authUser.id;
     if (syncTimer.current) window.clearTimeout(syncTimer.current);
@@ -343,7 +348,7 @@ export default function ChaosDeck() {
     if (!conflict) return;
     // Restore point before conflict resolution (Phase 4): whichever
     // side wins, the pre-resolution state stays recoverable.
-    await createRestorePoint(ws, 'pre-conflict', BUILD_VERSION).catch(() => undefined);
+    await createRestorePoint(ws, 'pre-conflict', APP_VERSION).catch(() => undefined);
     if (!conflict.remote) {
       // The remote row vanished: keeping local work is the only safe answer.
       lastServerUpdatedAt.current = null;
@@ -762,7 +767,7 @@ export default function ChaosDeck() {
       bounds,
       onCommit: (commitId, position) => patch(p => ({...p,positions:{...p.positions,[commitId]:{...(p.positions[commitId]??{x:20,y:20,rotation:0}),x:position.x,y:position.y}}})),
     });
-    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* pointer already released */ }
     downInfoRef.current = { x: e.clientX, y: e.clientY, shift: e.shiftKey, id };
     selectIncident(id,e.shiftKey);
     // Long Press primitive: 400ms sink, then lift + context menu.
@@ -1025,7 +1030,7 @@ export default function ChaosDeck() {
   }
   async function exportBackup(){
     try{
-      const result=await buildBackup(ws,BUILD_VERSION);
+      const result=await buildBackup(ws,APP_VERSION);
       if(!result.ok){ setBackupOverCap({totalBytes:result.totalBytes,capBytes:result.capBytes,largest:result.largest}); return; }
       downloadText(`xfactor-os-backup-${new Date().toISOString().slice(0,10)}.xfactor-backup.json`,result.json);
       record('Exported full workspace backup (includes Vault files)','backup');
@@ -1066,7 +1071,7 @@ export default function ChaosDeck() {
       // Capture a full undo copy before replacing anything; if the
       // current Vault is over the backup cap, the pre-import snapshot
       // inside applyBackup remains the recovery path.
-      const undoCopy = await buildBackup(ws,BUILD_VERSION).catch(()=>null);
+      const undoCopy = await buildBackup(ws,APP_VERSION).catch(()=>null);
       const restored=await applyBackup(backup,ws);
       setImportPreview(null);
       setWs(restored);
@@ -1144,7 +1149,7 @@ export default function ChaosDeck() {
     if(label==='Tape window') openFloatingWindow('tape');
     if(label==='Vault window') openFloatingWindow('vault');
     if(label==='Undo last delete') performUndo();
-    if(label==='Create restore point'){ void createRestorePoint(ws,'manual',BUILD_VERSION).then(meta=>setSuccess(`RESTORE POINT CREATED — ${meta.counts.incidents} INCIDENTS, ${meta.blobCount} FILES`)).catch(()=>setNotice('RESTORE POINT FAILED — STORAGE UNAVAILABLE')); }
+    if(label==='Create restore point'){ void createRestorePoint(ws,'manual',APP_VERSION).then(meta=>setSuccess(`RESTORE POINT CREATED — ${meta.counts.incidents} INCIDENTS, ${meta.blobCount} FILES`)).catch(()=>setNotice('RESTORE POINT FAILED — STORAGE UNAVAILABLE')); }
   }
   function openRoomByTarget(target:RoomTarget) {
     if (target==='lab') { openStudio(); return; }
@@ -1258,11 +1263,12 @@ export default function ChaosDeck() {
     {swUpdateReady&&<div className="xf-system-alert" role="status">NEW VERSION READY — RELOAD WHEN YOU ARE BETWEEN EDITS. NOTHING RELOADS ON ITS OWN. <button onClick={applySwUpdate}>RELOAD NOW</button> <button onClick={()=>setSwUpdateReady(false)}>LATER</button></div>}
     {shouldShowInstallPrompt({hasPromptEvent:installPromptEvent!==null,dismissed:installDismissed,standalone:isStandaloneDisplay()})&&<div className="xf-system-alert" role="status">INSTALL xFactor.OS AS AN APP — OFFLINE SHELL, SHARE TARGET, AND BACKUP FILE HANDLING INCLUDED. <button onClick={()=>{const promptEvent=installPromptEvent;setInstallPromptEvent(null);if(promptEvent)void promptEvent.prompt();}}>INSTALL</button> <button onClick={()=>{dismissInstallPrompt();setInstallDismissed(true);}}>NOT NOW</button></div>}
     <ToastStack toasts={toasts} onDismiss={dismissToast}/>
+    {whatsNewOpen&&whatsNewFor(APP_VERSION)&&<Dialog label={whatsNewFor(APP_VERSION)!.headline} onBackdropMouseDown={()=>{markWhatsNewSeen(APP_VERSION);setWhatsNewOpen(false);}}><div className="palette-divider">{whatsNewFor(APP_VERSION)!.headline.toUpperCase()}</div><ul className="xf-whats-new">{whatsNewFor(APP_VERSION)!.changes.map(change=><li key={change}>{change}</li>)}</ul><div><button onClick={()=>{markWhatsNewSeen(APP_VERSION);setWhatsNewOpen(false);}}>GOT IT</button></div></Dialog>}
     {confirmRequest&&<Dialog label={confirmRequest.title} role="alertdialog" onBackdropMouseDown={()=>setConfirmRequest(null)}><div className="palette-divider">{confirmRequest.title}</div><p>{confirmRequest.body}</p><div><button onClick={()=>{const action=confirmRequest.onConfirm;setConfirmRequest(null);action();}}>{confirmRequest.confirmLabel}</button> <button onClick={()=>setConfirmRequest(null)}>CANCEL</button></div></Dialog>}
     <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={e=>void importBackup(e.target.files?.[0])}/>
     <input ref={fileRef} type="file" multiple hidden onChange={e=>void ingestFiles(e.target.files)}/>
     <header className="xf-topbar">
-      <div className="xf-brand"><img src="/xfactor-m6-icon.png" alt="xFactor.OS — xFactor mask logo"/><div><b>xFACTOR.OS</b><span>// CONTROLLED CHAOS SYSTEM <i>v{BUILD_VERSION}</i></span></div></div>
+      <div className="xf-brand"><img src="/xfactor-m6-icon.png" alt="xFactor.OS — xFactor mask logo"/><div><b>xFACTOR.OS</b><span>// CONTROLLED CHAOS SYSTEM <i>{BUILD_LABEL}</i></span></div></div>
       <div className="xf-top-status"><button aria-label="Open Signal — next-move coverage details" onClick={()=>setView('signal')}><Radio size={13}/> <CoverageReadout metrics={metrics}/></button><button title="Recorded workspace events. Open Tape for the full history." onClick={()=>setView('tape')}><Activity size={13}/> <RollingNumber value={ws.activity.length} label={`${ws.activity.length} events`}/> EVENTS</button><button className="hot" title="Incidents with derived heat above 80. Open the Floor to inspect them." onClick={()=>setView('deck')}><Flame size={13}/> {visibleIncidents.filter(i=>effectiveHeat(i,ws.signals,ws.activity)>80).length} HOT</button>{!online&&<span className="xf-offline-badge" role="status"><WifiOff size={12}/> OFFLINE — LOCAL WORK CONTINUES</span>}<button className={windowSession.enabled?'xf-windowed-on':''} aria-pressed={windowSession.enabled} title="Windowed mode: floating Blackbox/room windows over the current room (opt-in per session)" onClick={toggleWindowedMode}><AppWindow size={13}/> {windowSession.enabled?'WINDOWED':'WINDOWS'}</button></div>
       <div className="xf-spatial-zone"><small>SPATIAL ORGANIZER</small><GlobalSpatialToggle plasma={plasma}/></div>
       <button className="xf-tour-replay" data-xfactor-tour-button="true" onClick={()=>setTutorialOpen(true)}><b>?</b><span>TOUR</span></button>
@@ -1347,7 +1353,7 @@ export default function ChaosDeck() {
 
       {view==='browser' && <LazyRoom label="BROWSER" load={() => import('./BrowserRoom')} fallback={<DeferredRoom label="BROWSER"/>}>{BrowserRoom=><BrowserRoom onVaultReference={(name,url,kind='link',tags=[])=>{const asset=newAsset(name,kind,url,chosen?.id,'reference');asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser reference vaulted',chosen?.id),...p.activity]}));setNotice('SAVED TO VAULT')}} onVaultBlob={async(name,blob,kind,tags=[])=>{const id=crypto.randomUUID(),blobKey='file-'+id;await putAssetBlob(blobKey,blob);const asset=newAsset(name,kind,undefined,chosen?.id,'file');asset.id=id;asset.blobKey=blobKey;asset.mime=blob.type;asset.size=blob.size;asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser capture vaulted',chosen?.id),...p.activity]}));setNotice('CAPTURE SAVED TO VAULT')}} onOpenVault={()=>setView('vault')}/>}</LazyRoom>}
 
-      {view==='settings' && <LazyRoom label="SETTINGS" load={() => import('./SettingsRoom')} fallback={<DeferredRoom label="SETTINGS"/>}>{SettingsRoom=><SettingsRoom workspace={ws} appVersion={BUILD_VERSION} onRestoreWorkspace={(restored:WorkspaceState)=>{setWs(restored);setSelectedIds(restored.selectedIncidentId?[restored.selectedIncidentId]:[]);}} onNotice={setNotice} onSuccess={setSuccess}/>}</LazyRoom>}
+      {view==='settings' && <LazyRoom label="SETTINGS" load={() => import('./SettingsRoom')} fallback={<DeferredRoom label="SETTINGS"/>}>{SettingsRoom=><SettingsRoom workspace={ws} appVersion={APP_VERSION} onRestoreWorkspace={(restored:WorkspaceState)=>{setWs(restored);setSelectedIds(restored.selectedIncidentId?[restored.selectedIncidentId]:[]);}} onNotice={setNotice} onSuccess={setSuccess}/>}</LazyRoom>}
 
       {view==='terminal' && <section className="xf-page xf-terminal-page"><div className="xf-section-head"><div><span className="kicker">WORKBENCH //</span><h1>BUILD THE INCIDENT.</h1><p>Code, run, preview and debug without dropping the project context. The active Incident owns this Workbench; the shared runtime keeps the project and terminal in the same environment.</p></div></div><div className="dev-spatial-shell"><LazyRoom label="WORKBENCH" load={() => import('./DeveloperWorkbench')} fallback={<DeferredRoom label="WORKBENCH"/>}>{DeveloperWorkbench=><DeveloperWorkbench
   active
@@ -1486,7 +1492,7 @@ function AssetCard({asset,incidentName,onPatch,onDelete,onStudio,spatial,onBundl
   const href=asset.source==='file'?blobUrl:asset.source==='studio'?undefined:safeUrl(asset.uri);
   function open(){if(asset.source==='studio'){onStudio();return;}if(href)window.open(href,'_blank','noopener,noreferrer');}
   function save(){if(!blobUrl)return;const a=document.createElement('a');a.href=blobUrl;a.download=asset.name;a.click();}
-  async function relink(file?:File){ if(!file||!asset.blobKey)return; try{ await putAssetBlob(asset.blobKey,file); onPatch({size:file.size,mime:file.type||asset.mime}); const url=URL.createObjectURL(file); setBlobUrl(url); setBlobState('present'); }catch{ setBlobState('error'); } finally{ if(relinkRef.current)relinkRef.current.value=''; } }
+  async function relink(file?:File){ if(!file||!asset.blobKey)return; try{ await putAssetBlob(asset.blobKey,file); onPatch({size:file.size,mime:file.type||asset.mime}); const url=URL.createObjectURL(file); setBlobUrl(prev=>{if(prev)URL.revokeObjectURL(prev);return url;}); setBlobState('present'); }catch{ setBlobState('error'); } finally{ if(relinkRef.current)relinkRef.current.value=''; } }
   const fileMissing = asset.blobKey!==undefined && (blobState==='missing'||blobState==='error');
   return <SpatialSurface as="article" group="vault-assets" spatialId={asset.id} spatialDraggable={spatial} onSpatialJoin={onBundle} className={`asset-card source-${asset.source}`}><div className="asset-preview">{asset.kind==='image'&&blobUrl?<img src={blobUrl} alt={asset.name}/>:asset.kind==='audio'&&blobUrl?<audio controls src={blobUrl} aria-label={asset.name}/>:asset.kind==='video'&&blobUrl?<video controls src={blobUrl} aria-label={asset.name}/>:<I/>}</div><small>{asset.kind.toUpperCase()} · {asset.source.toUpperCase()}</small><h3>{asset.name}</h3><p>{incidentName??'UNASSIGNED'}{asset.size?` · ${(asset.size/1024/1024).toFixed(asset.size>1024*1024?1:2)} MB`:''}</p>{fileMissing&&<div className="asset-missing" role="alert"><b>FILE MISSING</b><span>{blobState==='error'?'The stored file could not be read on this device.':'This asset was restored without its file (older backup or another device).'} Re-link the original file or remove the asset.</span><input ref={relinkRef} type="file" hidden onChange={e=>void relink(e.target.files?.[0])}/><button onClick={()=>relinkRef.current?.click()}>RE-LINK FILE</button><button onClick={onDelete}>REMOVE</button></div>}<div className="asset-actions"><button title="Favorite" onClick={()=>onPatch({favorite:!asset.favorite})}><Star size={13} fill={asset.favorite?'currentColor':'none'}/></button>{(href||asset.source==='studio')&&<button title="Open" onClick={open}><ExternalLink size={13}/></button>}{blobUrl&&<button title="Download" onClick={save}><Download size={13}/></button>}<button title={asset.archived?'Restore':'Archive'} onClick={()=>onPatch({archived:!asset.archived})}><Archive size={13}/></button><button title="Delete" onClick={onDelete}><Trash2 size={13}/></button></div></SpatialSurface>;
 }

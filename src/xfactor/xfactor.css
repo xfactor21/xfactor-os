@@ -204,3 +204,9 @@ html[data-xf-density="compact"] .tape-ledger article{padding:8px 10px}
 .xf-restore-row span{font-size:9px;color:#8f858e;letter-spacing:.6px}
 .xf-restore-row button{background:#120b11;border:1px solid #3b1d30;color:#fff;padding:6px 9px;cursor:pointer;font:700 9px 'IBM Plex Mono'}
 @media(max-width:760px){.xf-window-layer{left:0}.xf-digest-grid{grid-template-columns:repeat(2,1fr)}}
+
+/* Phase 5: What's New + About */
+.xf-whats-new{margin:10px 16px;padding-left:18px;display:grid;gap:8px;font-size:12px;line-height:1.5;max-height:50vh;overflow:auto}
+.xf-about-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin:8px 0}
+.xf-about-grid dt{font-size:8px;letter-spacing:1.4px;color:#a66a8b}
+.xf-about-grid dd{margin:2px 0 0;font-size:13px}

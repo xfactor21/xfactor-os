@@ -198,9 +198,12 @@ export interface ToastItem {
  * shell) is the assertive surface.
  */
 export function ToastStack({ toasts, onDismiss }: { toasts: ToastItem[]; onDismiss: (id: string) => void }) {
-  if (!toasts.length) return null;
+  // The stack container stays mounted (empty) so the polite live region
+  // exists before the first toast arrives; screen readers announce
+  // content added to an existing region more reliably than a region
+  // inserted together with its content (final-audit fix).
   return (
-    <div className="xf-toast-stack">
+    <div className="xf-toast-stack" aria-live="polite">
       {toasts.map((toast, index) => {
         const depth = toasts.length - 1 - index;
         return (

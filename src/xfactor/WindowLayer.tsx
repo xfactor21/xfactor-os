@@ -65,7 +65,7 @@ export default function WindowLayer({
     };
     dragRef.current = state;
     setDrag(state);
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    try { (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId); } catch { /* pointer already released */ }
   }
 
   function moveDrag(event: React.PointerEvent) {

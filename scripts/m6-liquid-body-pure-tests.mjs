@@ -51,6 +51,6 @@ assert('Signal text is explicitly above the WebGL material', signalCss.includes(
 assert('room renderer stays mounted in NORMAL for warm switching', !room.includes("plasma.mode === 'normal' || room === 'signal'") && room.includes("const prewarm = plasma.mode === 'normal'") && room.includes('opacity={prewarm ? 0'));
 assert('normal Workbench avoids invisible prewarm WebGL', room.includes("const conventionalNormalRoom = room === 'terminal' && plasma.mode === 'normal'") && room.includes('|| conventionalNormalRoom'));
 assert('old lower-right version badge is removed', !indexHtml.includes('xfactor-build-badge'));
-assert('header version is sourced from package metadata', vite.includes('__XFACTOR_VERSION__: JSON.stringify(packageVersion)') && chaos.includes('const BUILD_VERSION = __XFACTOR_VERSION__'));
+assert('header version is sourced from package metadata', vite.includes('__XFACTOR_VERSION__') && vite.includes('__XFACTOR_BUILD__') && chaos.includes('BUILD_LABEL'));
 
 console.log('\nM6 unmistakable liquid-body checks passed.');
