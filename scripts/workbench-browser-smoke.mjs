@@ -56,12 +56,33 @@ await check('Workbench edits a project file and updates static preview', async (
   await page.keyboard.insertText("document.querySelector('#app').innerHTML = '<h1>WORKBENCH SMOKE</h1>';");
   const preview = page.locator('.dev-preview-pane iframe').contentFrame();
   await preview.getByText('WORKBENCH SMOKE').waitFor({ timeout: 10000 });
-  const persisted = await page.evaluate(() => {
+  // Phase 1 (M16): sandbox files persist to IndexedDB ('workbench' store), debounced.
+  const persisted = await page.evaluate(async () => {
     const workspace = JSON.parse(localStorage.getItem('xfactor-os-workspace-v2') || '{}');
     const id = workspace.selectedIncidentId;
     if (!id) return false;
-    const files = JSON.parse(localStorage.getItem('xfactor-workbench-v1:' + id) || '[]');
-    return files.some(file => file.path === 'src/main.js' && file.content.includes('WORKBENCH SMOKE'));
+    const readFiles = () => new Promise((resolve) => {
+      const request = indexedDB.open('xfactor-os-assets');
+      request.onerror = () => resolve(null);
+      request.onsuccess = () => {
+        const db = request.result;
+        try {
+          if (!db.objectStoreNames.contains('workbench')) { db.close(); resolve(null); return; }
+          const get = db.transaction('workbench', 'readonly').objectStore('workbench').get('xfactor-workbench-v1:' + id);
+          get.onerror = () => { db.close(); resolve(null); };
+          get.onsuccess = () => { db.close(); resolve(get.result ?? null); };
+        } catch { db.close(); resolve(null); }
+      };
+    });
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const raw = await readFiles();
+      if (raw) {
+        const files = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        if (Array.isArray(files) && files.some(file => file.path === 'src/main.js' && file.content.includes('WORKBENCH SMOKE'))) return true;
+      }
+      await new Promise(r => setTimeout(r, 200));
+    }
+    return false;
   });
   if (!persisted) throw new Error('Incident-bound Workbench file did not persist');
 });

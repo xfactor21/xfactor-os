@@ -129,7 +129,14 @@ await check('workspace restore replaces damaged local state with normalized back
   await page.getByText('YOUR FLOOR IS EMPTY.').waitFor();
   const restoreInput = page.locator('input[type="file"][accept*="application/json"]');
   await restoreInput.setInputFiles({ name: 'core-backup.json', mimeType: 'application/json', buffer: Buffer.from(backupText) });
-  await page.getByText('WORKSPACE RESTORED', { exact: true }).waitFor();
+  // Phase 1 (B6): import shows a preview → confirm step before replacing.
+  const preview = page.getByText('RESTORE THIS BACKUP?');
+  const restored = page.getByText(/WORKSPACE RESTORED/);
+  await Promise.race([preview.waitFor(), restored.waitFor()]);
+  if (await preview.isVisible().catch(() => false)) {
+    await page.getByRole('dialog', { name: /Restore backup preview/i }).getByRole('button', { name: 'RESTORE BACKUP' }).click();
+  }
+  await restored.waitFor();
   await page.getByRole('button', { name: /FLOOR/i }).first().click();
   await page.getByText('CORE ALPHA', { exact: true }).first().waitFor();
   await page.getByText('CORE BETA', { exact: true }).first().waitFor();
