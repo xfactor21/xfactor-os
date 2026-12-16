@@ -101,6 +101,7 @@ function normalizeIncident(value: unknown): Incident | null {
     description:text(value.description,'').slice(0,12000),
     nextMove:text(value.nextMove,'').slice(0,1200),
     heat:Math.max(0,Math.min(100,finite(value.heat,50))),
+    heatOverride:typeof value.heatOverride === 'number' && Number.isFinite(value.heatOverride) ? Math.max(0,Math.min(100,value.heatOverride)) : undefined,
     open:Math.max(0,Math.floor(finite(value.open,0))),
     done:Math.max(0,Math.floor(finite(value.done,0))),
     status:status(value.status),
@@ -146,7 +147,8 @@ function normalizeSignal(value: unknown): Signal | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const createdAt=finite(value.createdAt,now());
   const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
-  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done:bool(value.done), createdAt, updatedAt, deletedAt };
+  const done=bool(value.done);
+  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done, completedAt:done && typeof value.completedAt === 'number' && Number.isFinite(value.completedAt) ? value.completedAt : undefined, createdAt, updatedAt, deletedAt };
 }
 
 function normalizeAsset(value: unknown): Asset | null {

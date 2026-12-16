@@ -165,6 +165,13 @@ export default function Wireframe({ boardId, isSeed, onExit }: { boardId: string
     return () => window.clearTimeout(timer);
   }, [boardId, doc]);
 
+  // Studio exit Save flush (M9): write now instead of waiting out the debounce.
+  useEffect(() => {
+    const onFlush = () => safeSetItem(storageKey(boardId), JSON.stringify(doc));
+    window.addEventListener('xfactor:studio-flush', onFlush);
+    return () => window.removeEventListener('xfactor:studio-flush', onFlush);
+  }, [boardId, doc]);
+
   function commit(next: WireSnapshot, record = true) {
     if (record) {
       past.current.push(doc);

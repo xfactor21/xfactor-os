@@ -27,6 +27,8 @@ export interface Incident {
   description: string;
   nextMove: string;
   heat: number;
+  /** Manual heat override (P8): when set, it replaces the derived heat until cleared. */
+  heatOverride?: number;
   open: number;
   done: number;
   status: IncidentStatus;
@@ -71,6 +73,8 @@ export interface Signal {
   incidentId?: string;
   pinned: boolean;
   done: boolean;
+  /** When a task was marked done (M4 metric); cleared when reopened. */
+  completedAt?: number;
   createdAt: number;
   updatedAt: number;
   deletedAt?: number;

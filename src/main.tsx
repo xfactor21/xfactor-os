@@ -6,10 +6,6 @@ import './xfactor/brand-refresh.css'
 import './xfactor/tutorial.css'
 import './modules/studio/draw/draw-pro.css'
 import './modules/studio/wireframe-2.css'
-import { installIncidentUx } from './xfactor/incidentUx'
-import { installIncidentContextUx } from './xfactor/incidentContextUx'
-import { installDrawProEnhancements } from './modules/studio/draw/drawProEnhancements'
-import { installXfactorTutorial } from './xfactor/tutorial'
 import ErrorBoundary from './components/ErrorBoundary.tsx'
 import { startPlanetXAnalytics } from './services/planetxAnalytics'
 import { registerPwaRuntime } from './pwaRuntime'
@@ -45,14 +41,8 @@ const dismissBoot = () => {
   document.documentElement.dataset.xfactorReady = 'true'
   boot?.classList.add('boot-out')
   window.setTimeout(() => boot?.remove(), 220)
-
-  // DOM enhancers are useful, but they do not get to compete with first paint.
-  window.setTimeout(() => {
-    installIncidentUx()
-    installIncidentContextUx()
-    installDrawProEnhancements()
-    installXfactorTutorial()
-  }, 0)
+  // Phase 3 (M8): card semantics, context menus, the tutorial, and
+  // draw pro tools are React components now — no DOM enhancers.
 }
 
 window.addEventListener('xfactor:shell-interactive', dismissBoot, { once: true })

@@ -1,8 +1,12 @@
 :root{
-  --xf-pink:#ff2aa1;
+  /* Phase 3 brand pass palette: pink leads, cyan/violet accent. */
+  --xf-bg:#08080c;
+  --xf-surface:#111118;
+  --xf-pink:#ff2e93;
   --xf-hot:#ff4db7;
-  --xf-cyan:#00f5ff;
+  --xf-cyan:#00f0ff;
   --xf-cyan-soft:#62fbff;
+  --xf-violet:#8b5cf6;
   --xf-brand-gradient:linear-gradient(135deg,var(--xf-pink) 0%,#ff4db7 34%,#8b5cf6 62%,var(--xf-cyan) 100%);
 }
 

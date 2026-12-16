@@ -71,6 +71,7 @@ export default function FileExplorerRoom() {
     return <section className="xf-page m6-files-room">
       <div className="xf-section-head"><div><span className="kicker">FILES // DESKTOP</span><h1>SHATTER EXPLORER LIVES ON THE DESKTOP.</h1><p>The web build cannot read your local folders — browsers do not grant that access. The Windows desktop build of xFactor.OS unlocks the full Shatter Explorer.</p></div></div>
       <div className="m6-files-capability">
+        <img className="xf-brand-art" src="/xfactor-mask.jpeg" alt="xFactor mask — pink-and-black hooded figure with X eyes and a stitched mouth"/>
         <div className="m6-setting-title"><MonitorDown/><div><b>WHAT THE DESKTOP BUILD UNLOCKS</b><span>Native, local-only, and scoped to folders you approve.</span></div></div>
         <ul>
           <li><b>Approved-folder project maps</b> — pick one local root and explore it as fragments, never the whole disk.</li>
