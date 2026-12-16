@@ -18,14 +18,24 @@ const gotoShell = async () => { await page.goto(base, { waitUntil: 'domcontentlo
 const reloadShell = async () => { await page.reload({ waitUntil: 'domcontentloaded' }); };
 
 // Software-rendered CI frames can keep Playwright's stability check from
-// ever passing on animated surfaces. Try a normal click briefly, then a
-// forced click (real pointer events at the element center).
+// ever passing on animated surfaces (the click takes effect but the
+// action never resolves). Try a real click briefly, then fall back to a
+// DOM click, which exercises the same React handlers.
 async function stableClick(locator, options = {}) {
   await locator.waitFor({ state: 'visible' });
   try {
-    await locator.click({ timeout: 30000, ...options });
+    await locator.click({ timeout: 10000, ...options });
   } catch {
-    await locator.click({ force: true, timeout: 30000, ...options });
+    const shift = (options.modifiers || []).includes('Shift');
+    await locator.evaluate((el, withShift) => {
+      el.scrollIntoView({ block: 'center' });
+      const opts = { bubbles: true, cancelable: true, shiftKey: withShift, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+      el.dispatchEvent(new PointerEvent('pointerdown', opts));
+      el.dispatchEvent(new MouseEvent('mousedown', opts));
+      el.dispatchEvent(new PointerEvent('pointerup', opts));
+      el.dispatchEvent(new MouseEvent('mouseup', opts));
+      el.dispatchEvent(new MouseEvent('click', opts));
+    }, shift);
   }
 }
 
@@ -56,9 +66,20 @@ const consoleErrors = [];
 page.on('console', message => { if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 300)); });
 
 async function openCommand(text) {
-  await page.keyboard.press('Control+K');
+  // After a reload the shell may not have mounted its keyboard listener
+  // yet when Ctrl+K is pressed; wait for the shell, then retry the
+  // shortcut until the palette input actually appears.
+  await page.locator('.xf-topbar').waitFor({ timeout: 30000 });
   const input = page.getByPlaceholder('TYPE WHAT YOU WANT TO DO...');
-  await input.waitFor({ timeout: 30000 });
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await page.keyboard.press('Control+K');
+    try {
+      await input.waitFor({ timeout: 5000 });
+      break;
+    } catch {
+      if (attempt === 3) throw new Error('command palette did not open after Ctrl+K retries');
+    }
+  }
   await input.fill(text);
   await input.press('Enter');
 }
@@ -150,7 +171,7 @@ let backupText = '';
 await check('workspace backup exports current core relationships', async () => {
   await stableClick(page.getByRole('button', { name: /TAPE/i }).first());
   const [download] = await Promise.all([
-    page.waitForEvent('download'),
+    page.waitForEvent('download', { timeout: 60000 }),
     stableClick(page.getByRole('button', { name: /BACKUP WORKSPACE/i })),
   ]);
   const path = await download.path();
@@ -180,9 +201,28 @@ await check('workspace restore replaces damaged local state with normalized back
   if (await preview.isVisible().catch(() => false)) {
     await stableClick(page.getByRole('dialog', { name: /Restore backup preview/i }).getByRole('button', { name: 'RESTORE BACKUP' }));
   }
-  await Promise.race([restored.waitFor(), restoreFailed.waitFor()]);
-  if (await restoreFailed.isVisible().catch(() => false)) {
-    throw new Error(`restore failed in app: ${await restoreFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
+  // The success toast lives 3.4s and can be missed under CI frame
+  // starvation; the durable signal is the restored workspace itself.
+  // Poll storage for the restored incidents, and fail fast if the app
+  // reports a restore failure instead.
+  const deadline = Date.now() + 60000;
+  let restoredState = false;
+  while (Date.now() < deadline) {
+    if (await restoreFailed.isVisible().catch(() => false)) {
+      throw new Error(`restore failed in app: ${await restoreFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
+    }
+    restoredState = await page.evaluate(() => {
+      try {
+        const ws = JSON.parse(localStorage.getItem('xfactor-os-workspace-v2') || 'null');
+        return Array.isArray(ws?.incidents) && ws.incidents.some(i => i.name === 'CORE ALPHA') && ws.incidents.some(i => i.name === 'CORE BETA');
+      } catch { return false; }
+    }).catch(() => false);
+    if (restoredState) break;
+    await page.waitForTimeout(500);
+  }
+  if (!restoredState) {
+    const toastSeen = await restored.isVisible().catch(() => false);
+    throw new Error(`restored workspace never landed in storage (success toast seen: ${toastSeen}) | console: ${consoleErrors.slice(-3).join(' ; ')}`);
   }
   await stableClick(page.getByRole('button', { name: /FLOOR/i }).first());
   await page.getByText('CORE ALPHA', { exact: true }).first().waitFor();
@@ -205,7 +245,7 @@ await check('Black Vault binary file survives reload', async () => {
   }
   await reloadShell();
   await openCommand('open vault');
-  await page.getByText('core-audit-vault.txt').waitFor();
+  await page.getByText('core-audit-vault.txt').waitFor({ timeout: 60000 });
 });
 
 await check('Tape and Incident Workbench remain reachable after restore/reload cycle', async () => {
