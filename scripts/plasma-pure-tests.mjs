@@ -32,7 +32,7 @@ assert('remembered mode is incident-scoped', mode.includes('REMEMBER_PREFIX + sc
 assert('Matter defaults map Spark cloud, Task metal, Note crystal, Link plasma and done task stone', mode.includes("spark: 'cloud'") && mode.includes("task: 'metal'") && mode.includes("note: 'crystal'") && mode.includes("link: 'plasma'") && mode.includes("doneTask: 'stone'"));
 assert('Matter map is user configurable and device-local', mode.includes('setMatterMaterial') && mode.includes('matterMap'));
 assert('Plasma and Matter layouts are stored separately from Signal data', board.includes('xfactor-plasma-layout-v1:') && board.includes('xfactor-matter-layout-v1:'));
-assert('Normal and spatial modes share canonical Signal update callback', board.includes('onUpdate(signal.id, { text: event.target.value })'));
+assert('Normal and spatial modes share canonical Signal update callback', board.includes('function SignalTextField') && board.includes('onUpdate(signal.id, { text: value })') && (board.match(/<SignalTextField/g) || []).length >= 2);
 assert('spatial modes preserve routing/type controls', board.includes('incidentId: event.target.value || undefined') && board.includes('type: event.target.value as SignalType'));
 assert('Matter uses true Plasma UI material providers', board.includes('material={material}') && board.includes('MATERIAL_PHYSICS'));
 assert('unlike Matter is isolated into separate renderer groups', board.includes('group={`${layoutScope}:${material}`}'));

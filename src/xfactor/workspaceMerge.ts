@@ -52,18 +52,32 @@ function mergeTombstones(local: Tombstone[], remote: Tombstone[]): Tombstone[] {
 
 function mergeActivity(local: ActivityEvent[], remote: ActivityEvent[]): ActivityEvent[] {
   const byId = new Map<string, ActivityEvent>();
-  for (const entry of [...remote, ...local]) byId.set(entry.id, entry);
+  for (const entry of [...remote, ...local]) {
+    const existing = byId.get(entry.id);
+    // Coalesced edit events keep one id while their timestamp and edit
+    // count grow (M2); the freshest copy of the event wins.
+    if (!existing || entry.createdAt > existing.createdAt || (entry.editCount ?? 1) > (existing.editCount ?? 1)) {
+      byId.set(entry.id, entry);
+    }
+  }
   return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
 }
 
-function mergeLayouts(local: SavedLayout[], remote: SavedLayout[]): SavedLayout[] {
+function mergeLayouts(local: SavedLayout[], remote: SavedLayout[], tombstones: Tombstone[]): SavedLayout[] {
   const byId = new Map<string, SavedLayout>();
   for (const layout of local) byId.set(layout.id, layout);
   for (const layout of remote) {
     const mine = byId.get(layout.id);
-    if (!mine || layout.createdAt >= mine.createdAt) byId.set(layout.id, layout);
+    const clock = (layout: SavedLayout) => layout.updatedAt ?? layout.createdAt;
+    if (!mine || clock(layout) >= clock(mine)) byId.set(layout.id, layout);
   }
-  return [...byId.values()].sort((a, b) => b.createdAt - a.createdAt);
+  // Layout tombstones (Trash purge / permanent delete) drop stale copies.
+  return [...byId.values()]
+    .filter(layout => {
+      const tombstone = tombstones.find(t => t.kind === 'layout' && t.id === layout.id);
+      return !tombstone || (layout.updatedAt ?? layout.createdAt) > tombstone.deletedAt;
+    })
+    .sort((a, b) => b.createdAt - a.createdAt);
 }
 
 function mergeBundles(local: SpatialBundle[], remote: SpatialBundle[], protectLocalIds: ReadonlySet<string>): SpatialBundle[] {
@@ -116,7 +130,7 @@ export function mergeWorkspaces(local: WorkspaceState, remote: WorkspaceState, o
     assets,
     activity: mergeActivity(local.activity, remote.activity),
     positions: mergePositions(local, remote, incidents, protect),
-    savedLayouts: mergeLayouts(local.savedLayouts, remote.savedLayouts),
+    savedLayouts: mergeLayouts(local.savedLayouts, remote.savedLayouts, tombstones),
     spatialBundles: mergeBundles(local.spatialBundles, remote.spatialBundles, protect),
     tombstones,
     selectedIncidentId: local.selectedIncidentId && incidents.some(i => i.id === local.selectedIncidentId)

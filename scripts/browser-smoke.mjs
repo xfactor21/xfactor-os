@@ -11,11 +11,11 @@ const waitSpatialSettled = async () => {
 };
 
 const check = async (label, fn) => {
-  try { await fn(); console.log(`PASS: ${label}`); }
-  catch (error) { failures.push(`${label}: ${error?.message || error}`); console.error(`FAIL: ${label}`); }
+  try { await fn(); console.log(`PASS: ${label}`); console.log(`::notice::BROWSER-SMOKE PASS: ${label}`); }
+  catch (error) { failures.push(`${label}: ${error?.message || error}`); console.error(`FAIL: ${label}`); console.error(`::error::BROWSER-SMOKE FAIL: ${label}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`); }
 };
 
-page.on('pageerror', error => failures.push(`pageerror: ${error.message}`));
+page.on('pageerror', error => { failures.push(`pageerror: ${error.message}`); console.error(`::error::BROWSER-SMOKE PAGEERROR: ${String(error.message).replace(/\s+/g, ' ').slice(0, 400)}`); });
 
 await check('main shell loads', async () => {
   await page.goto(base, { waitUntil: 'networkidle' });
@@ -36,7 +36,15 @@ await check('incident creation and persistence', async () => {
   const name = page.locator('.blackbox-name');
   await name.waitFor();
   await name.fill('BROWSER SMOKE INCIDENT');
-  await page.waitForTimeout(150);
+  // Phase 2 (M2): Blackbox fields commit on Enter/blur/debounce, not per
+  // keystroke. Commit explicitly and prove the workspace persisted the
+  // name before reloading (the old 150ms wait assumed per-keystroke saves).
+  await name.press('Enter');
+  await page.waitForFunction(() => {
+    const raw = localStorage.getItem('xfactor-os-workspace-v2');
+    if (!raw) return false;
+    try { return JSON.parse(raw).incidents?.some(i => i.name === 'BROWSER SMOKE INCIDENT'); } catch { return false; }
+  });
   await page.reload({ waitUntil: 'networkidle' });
   await page.getByText('BROWSER SMOKE INCIDENT').first().waitFor();
 });

@@ -10,9 +10,11 @@ const check = async (label, fn) => {
   try {
     await fn();
     console.log(`PASS: ${label}`);
+    console.log(`::notice::CORE-SMOKE PASS: ${label}`);
   } catch (error) {
     failures.push(`${label}: ${error?.message || error}`);
     console.error(`FAIL: ${label}`);
+    console.error(`::error::CORE-SMOKE FAIL: ${label}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`);
   }
 };
 
@@ -39,8 +41,10 @@ await check('clean local-only shell boots', async () => {
   const account = page.locator('.xf-account-btn');
   await account.waitFor();
   const accountText = (await account.innerText()).toUpperCase();
-  if (!accountText.includes('LOCAL') || !accountText.includes('OFFLINE')) {
-    throw new Error(`expected explicit local/offline account state, got: ${accountText}`);
+  // Phase 2 (M14): a deliberate local-first configuration reads LOCAL,
+  // not OFFLINE (offline is reserved for actual sync failure).
+  if (!accountText.includes('LOCAL') || accountText.includes('OFFLINE') || accountText.includes('SIGN IN')) {
+    throw new Error(`expected explicit local account state, got: ${accountText}`);
   }
 });
 

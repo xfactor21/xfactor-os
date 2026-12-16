@@ -1,10 +1,20 @@
-const SHELL_CACHE = 'xfactor-os-shell-v0.7.0-premium-1';
-const RUNTIME_CACHE = 'xfactor-os-runtime-v0.7.0-premium-1';
+// xFactor.OS service worker. Cache names derive from the app version:
+// the build stamps __XFACTOR_VERSION__ with the package version, so a
+// new release always gets fresh caches and activate() purges the old.
+const VERSION = '__XFACTOR_VERSION__';
+const SHELL_CACHE = `xfactor-os-shell-v${VERSION}`;
+const RUNTIME_CACHE = `xfactor-os-runtime-v${VERSION}`;
 const CORE = ['/', '/manifest.webmanifest', '/favicon.svg', '/pwa-icon-192.png', '/pwa-icon-512.png', '/pwa-icon-maskable-512.png', '/pwa-icon-192.svg', '/pwa-icon-512.svg', '/pwa-icon-maskable-512.svg'];
 
 self.addEventListener('install', (event) => {
+  // No skipWaiting here: an updated worker waits until the user accepts
+  // the in-app "New version ready — Reload" prompt (M5). A first-ever
+  // install still activates immediately because nothing controls the page.
   event.waitUntil(caches.open(SHELL_CACHE).then((cache) => cache.addAll(CORE)));
-  self.skipWaiting();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
@@ -38,6 +48,8 @@ self.addEventListener('fetch', (event) => {
   if (!cacheable(request, url)) return;
 
   if (request.mode === 'navigate') {
+    // Offline shell: network-first for navigations, cached shell as the
+    // fallback so the Floor renders with the network off.
     event.respondWith(
       fetch(request)
         .then((response) => cacheResponse(SHELL_CACHE, '/', response))

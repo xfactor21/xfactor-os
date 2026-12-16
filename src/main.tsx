@@ -25,16 +25,23 @@ createRoot(root).render(
   </StrictMode>,
 )
 
-const afterFirstPaint = (callback: () => void) => {
-  window.requestAnimationFrame(() => window.requestAnimationFrame(callback))
-}
 const runWhenIdle = (callback: () => void, timeout = 1400) => {
   const idleWindow = window as Window & { requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number }
   if (typeof idleWindow.requestIdleCallback === 'function') idleWindow.requestIdleCallback(callback, { timeout })
   else window.setTimeout(callback, 180)
 }
 
-afterFirstPaint(() => {
+/**
+ * Boot shell dismissal (M15): the shell leaves when the app signals it
+ * is interactive (`xfactor:shell-interactive`, dispatched by ChaosDeck
+ * on mount and by the root error boundary if it catches), not merely
+ * after a paint. If chunks stall past 4s the shell explains the wait;
+ * a 15s fallback guarantees the shell can never trap the user.
+ */
+let bootDismissed = false
+const dismissBoot = () => {
+  if (bootDismissed) return
+  bootDismissed = true
   document.documentElement.dataset.xfactorReady = 'true'
   boot?.classList.add('boot-out')
   window.setTimeout(() => boot?.remove(), 220)
@@ -46,7 +53,15 @@ afterFirstPaint(() => {
     installDrawProEnhancements()
     installXfactorTutorial()
   }, 0)
-})
+}
+
+window.addEventListener('xfactor:shell-interactive', dismissBoot, { once: true })
+window.setTimeout(() => {
+  if (bootDismissed || !boot) return
+  const hint = boot.querySelector('small')
+  if (hint) hint.textContent = 'STILL LOADING — SLOW CONNECTION OR A HEAVY ROOM IS WAKING. YOUR WORKSPACE IS SAFE ON THIS DEVICE.'
+}, 4000)
+window.setTimeout(dismissBoot, 15000)
 
 // Network/service-worker instrumentation is explicitly noncritical startup work.
 runWhenIdle(() => {

@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
-import { Command, Gauge, HardDrive, MonitorCog, RotateCcw, Settings2, Sparkles, Type } from 'lucide-react';
+import { Command, Gauge, HardDrive, MonitorCog, RotateCcw, Settings2, Sparkles, Trash2, Type } from 'lucide-react';
 import { DEFAULT_M6_SETTINGS, loadM6Settings, saveM6Settings, type M6Settings } from './m6Settings';
 import { countAssetBlobs, storageEstimate } from './assetStore';
 import { storageFailureMessage } from './safeStorage';
-import { WORKSPACE_STORAGE_KEY } from './store';
+import { TRASH_RETENTION_DAYS, WORKSPACE_STORAGE_KEY, loadWorkspace } from './store';
+import { trashedEntities } from './trash';
 
 export default function SettingsRoom() {
   const [settings, setSettings] = useState<M6Settings>(loadM6Settings);
   const [saveError, setSaveError] = useState<string>();
   const [storageInfo, setStorageInfo] = useState<{ usageMb?: string; quotaMb?: string; vaultFiles?: number; workspaceKb?: string }>({});
+  const [trashCount] = useState(() => {
+    try { return trashedEntities(loadWorkspace()).length; } catch { return 0; }
+  });
 
   useEffect(() => {
     const result = saveM6Settings(settings);
@@ -64,6 +68,12 @@ export default function SettingsRoom() {
         <div className="m6-setting-title"><Command/><div><b>COMMAND DECK</b><span>Fast access should always be obvious.</span></div></div>
         <label className="m6-toggle"><input type="checkbox" checked={settings.commandFab} onChange={e => patch('commandFab', e.target.checked)}/><span>SHOW COMMAND FAB</span></label>
         <label className="m6-toggle"><input type="checkbox" checked={settings.confirmDeletes} onChange={e => patch('confirmDeletes', e.target.checked)}/><span>CONFIRM DESTRUCTIVE ACTIONS</span></label>
+        <p>When on, deletes and backup restores ask first. Either way, deletes move items to Trash with an 8-second undo, and Tape entries can restore them.</p>
+      </section>
+
+      <section className="m6-setting-card">
+        <div className="m6-setting-title"><Trash2/><div><b>TRASH RETENTION</b><span>Deletes are reversible — for a while.</span></div></div>
+        <p>Deleted incidents, piles, signals, Vault assets, and layouts stay in Trash for <strong>{TRASH_RETENTION_DAYS} days</strong>, then are permanently removed (Vault files included). Restore from the undo toast or from the item's Tape entry. Currently in Trash: <strong>{trashCount}</strong> item{trashCount === 1 ? '' : 's'}.</p>
       </section>
 
       <section className="m6-setting-card">

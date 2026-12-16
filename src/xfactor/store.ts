@@ -18,8 +18,28 @@ const signalType = (value: unknown): SignalType => value === 'task' || value ===
 const assetKind = (value: unknown): Asset['kind'] => value === 'image' || value === 'audio' || value === 'video' || value === 'document' || value === 'code' || value === 'link' || value === 'studio' || value === 'other' ? value : 'other';
 const assetSource = (value: unknown): AssetSource => value === 'file' || value === 'studio' || value === 'reference' ? value : 'reference';
 
+/**
+ * Resolve a soft-delete marker against the entity clock. A `deletedAt`
+ * survives only while the entity has not been edited after it; an edit
+ * after trashing is a restore, so the marker clears. The entity clock
+ * never sits before its own deletion time.
+ */
+function resolveDeletedAt(value: unknown, updatedAt: number): { deletedAt?: number; updatedAt: number } {
+  const deletedAt = typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+  if (deletedAt === undefined) return { updatedAt };
+  if (updatedAt > deletedAt) return { updatedAt };
+  return { deletedAt, updatedAt: deletedAt };
+}
+
 export const CURRENT_SCHEMA_VERSION = 2;
 export const TOMBSTONE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+/** Trash retention (M1): soft-deleted entities auto-purge after 30 days. */
+export const TRASH_RETENTION_DAYS = 30;
+export const TRASH_RETENTION_MS = TRASH_RETENTION_DAYS * 24 * 60 * 60 * 1000;
+/** Tape activity cap (M2): lowered from 5,000; older history is exportable from Tape. */
+export const ACTIVITY_CAP = 1000;
+/** Repeated incident edits within this window coalesce into one Tape event (M2). */
+export const ACTIVITY_EDIT_SESSION_MS = 5 * 60 * 1000;
 export const QUARANTINE_PREFIX = `${KEY}.corrupt-`;
 const QUARANTINE_DISMISSED_KEY = `${KEY}.quarantine-dismissed`;
 
@@ -72,6 +92,7 @@ export function freshWorkspace(): WorkspaceState {
 function normalizeIncident(value: unknown): Incident | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const createdAt = finite(value.createdAt, now());
+  const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt, createdAt));
   return {
     id:value.id,
     name:text(value.name,'UNNAMED INCIDENT').slice(0,240),
@@ -89,17 +110,19 @@ function normalizeIncident(value: unknown): Incident | null {
     relatedIncidentIds:stringArray(value.relatedIncidentIds).slice(0,200),
     archived:bool(value.archived),
     createdAt,
-    updatedAt:finite(value.updatedAt,createdAt),
+    updatedAt,
+    deletedAt,
   };
 }
 
 function normalizePile(value: unknown): Pile | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const createdAt = finite(value.createdAt,now());
-  return { id:value.id, name:text(value.name,'NEW PILE').slice(0,240), stamp:text(value.stamp,'CONTROLLED MESS').slice(0,160), collapsed:bool(value.collapsed), createdAt, updatedAt:finite(value.updatedAt,createdAt) };
+  const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
+  return { id:value.id, name:text(value.name,'NEW PILE').slice(0,240), stamp:text(value.stamp,'CONTROLLED MESS').slice(0,160), collapsed:bool(value.collapsed), createdAt, updatedAt, deletedAt };
 }
 
-const tombstoneKind = (value: unknown): TombstoneKind | null => value === 'incident' || value === 'signal' || value === 'asset' || value === 'pile' ? value : null;
+const tombstoneKind = (value: unknown): TombstoneKind | null => value === 'incident' || value === 'signal' || value === 'asset' || value === 'pile' || value === 'layout' ? value : null;
 function normalizeTombstone(value: unknown): Tombstone | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const kind = tombstoneKind(value.kind);
@@ -122,12 +145,14 @@ export function pruneTombstones(tombstones: Tombstone[], at: number = now()): To
 function normalizeSignal(value: unknown): Signal | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const createdAt=finite(value.createdAt,now());
-  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done:bool(value.done), createdAt, updatedAt:finite(value.updatedAt,createdAt) };
+  const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
+  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done:bool(value.done), createdAt, updatedAt, deletedAt };
 }
 
 function normalizeAsset(value: unknown): Asset | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const createdAt=finite(value.createdAt,now());
+  const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
   return {
     id:value.id,
     name:text(value.name,'UNTITLED ASSET').slice(0,500),
@@ -142,13 +167,27 @@ function normalizeAsset(value: unknown): Asset | null {
     favorite:bool(value.favorite),
     archived:bool(value.archived),
     createdAt,
-    updatedAt:finite(value.updatedAt,createdAt),
+    updatedAt,
+    deletedAt,
   };
 }
 
+const trashEntityKind = (value: unknown): ActivityEvent['entityKind'] =>
+  value === 'incident' || value === 'pile' || value === 'signal' || value === 'asset' || value === 'layout' ? value : undefined;
+
 function normalizeActivity(value: unknown): ActivityEvent | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
-  return { id:value.id, type:text(value.type,'event').slice(0,100), label:text(value.label,'Activity').slice(0,1000), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, createdAt:finite(value.createdAt,now()) };
+  const editCount = Math.floor(finite(value.editCount, 0));
+  return {
+    id:value.id,
+    type:text(value.type,'event').slice(0,100),
+    label:text(value.label,'Activity').slice(0,1000),
+    incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined,
+    createdAt:finite(value.createdAt,now()),
+    entityKind:trashEntityKind(value.entityKind),
+    entityId:typeof value.entityId === 'string' ? value.entityId.slice(0,200) : undefined,
+    editCount:editCount > 1 ? Math.min(editCount, 100000) : undefined,
+  };
 }
 
 function normalizePosition(value: unknown): Position | null {
@@ -186,7 +225,9 @@ function normalizeLayout(value: unknown): SavedLayout | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const positions: Record<string,Position> = {};
   if (isRecord(value.positions)) for (const [id,pos] of Object.entries(value.positions)) { const clean=normalizePosition(pos); if(clean) positions[id]=clean; }
-  return { id:value.id, name:text(value.name,'SAVED LAYOUT').slice(0,240), positions, createdAt:finite(value.createdAt,now()) };
+  const createdAt = finite(value.createdAt,now());
+  const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
+  return { id:value.id, name:text(value.name,'SAVED LAYOUT').slice(0,240), positions, createdAt, updatedAt, deletedAt };
 }
 
 const spatialKind = (value: unknown): SpatialEntityKind | null => value === 'incident' || value === 'signal' || value === 'asset' || value === 'studio' ? value : null;
@@ -219,12 +260,12 @@ function normalizeSpatialBundle(value: unknown): SpatialBundle | null {
 export function workspaceClock(state: WorkspaceState): number {
   return Math.max(
     0, state.updatedAt || 0,
-    ...state.incidents.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...state.piles.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...state.signals.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...state.assets.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...state.incidents.flatMap(item => [item.createdAt, item.updatedAt, item.deletedAt ?? 0]),
+    ...state.piles.flatMap(item => [item.createdAt, item.updatedAt, item.deletedAt ?? 0]),
+    ...state.signals.flatMap(item => [item.createdAt, item.updatedAt, item.deletedAt ?? 0]),
+    ...state.assets.flatMap(item => [item.createdAt, item.updatedAt, item.deletedAt ?? 0]),
     ...state.activity.map(item => item.createdAt),
-    ...state.savedLayouts.map(item => item.createdAt),
+    ...state.savedLayouts.flatMap(item => [item.createdAt, item.updatedAt ?? 0, item.deletedAt ?? 0]),
     ...state.spatialBundles.flatMap(item => [item.createdAt,item.updatedAt]),
     ...(state.tombstones ?? []).map(item => item.deletedAt),
   );
@@ -233,64 +274,76 @@ export function workspaceClock(state: WorkspaceState): number {
 /** Treat localStorage and cloud payloads as untrusted input. */
 export function normalizeWorkspace(value: unknown): WorkspaceState | null {
   if (!isRecord(value) || value.schemaVersion !== 2) return null;
-  const incidents = (Array.isArray(value.incidents) ? value.incidents : []).map(normalizeIncident).filter((v): v is Incident => Boolean(v));
+  const at = now();
+  const parsedIncidents = (Array.isArray(value.incidents) ? value.incidents : []).map(normalizeIncident).filter((v): v is Incident => Boolean(v));
+  const parsedPiles = (Array.isArray(value.piles) ? value.piles : []).map(normalizePile).filter((v): v is Pile => Boolean(v));
+  const parsedSignals = (Array.isArray(value.signals) ? value.signals : []).map(normalizeSignal).filter((v): v is Signal => Boolean(v));
+  const parsedAssets = (Array.isArray(value.assets) ? value.assets : []).map(normalizeAsset).filter((v): v is Asset => Boolean(v));
+  const parsedLayouts = (Array.isArray(value.savedLayouts) ? value.savedLayouts : []).map(normalizeLayout).filter((v): v is SavedLayout => Boolean(v));
+  const parsedTombstones = pruneTombstones((Array.isArray(value.tombstones) ? value.tombstones : []).map(normalizeTombstone).filter((v): v is Tombstone => Boolean(v)), at);
+  const tombstoneFor = (kind: TombstoneKind, id: string) => parsedTombstones.find(t => t.kind === kind && t.id === id);
+
+  // Permanent deletion wins over soft-delete: a tombstone newer than the
+  // entity clock drops the entity outright (this is how a Trash purge on
+  // one client propagates). Trash expiry (M1) converts an expired
+  // soft-delete into a fresh tombstone so stale copies cannot resurrect it.
+  const purgeTombstones: Tombstone[] = [];
+  const keepEntity = <T extends { id: string; createdAt: number; updatedAt?: number; deletedAt?: number }>(kind: TombstoneKind, entity: T): boolean => {
+    const tombstone = tombstoneFor(kind, entity.id);
+    if (tombstone && (entity.updatedAt ?? entity.createdAt) <= tombstone.deletedAt) return false;
+    if (entity.deletedAt !== undefined && at - entity.deletedAt > TRASH_RETENTION_MS) {
+      purgeTombstones.push({ kind, id: entity.id, deletedAt: at });
+      return false;
+    }
+    return true;
+  };
+  const incidents = parsedIncidents.filter(entity => keepEntity('incident', entity));
+  const piles = parsedPiles.filter(entity => keepEntity('pile', entity));
+  const signals = parsedSignals.filter(entity => keepEntity('signal', entity));
+  const assets = parsedAssets.filter(entity => keepEntity('asset', entity));
+  const savedLayouts = parsedLayouts.filter(entity => keepEntity('layout', entity));
+  const tombstones = purgeTombstones.length ? pruneTombstones([...parsedTombstones, ...purgeTombstones], at) : parsedTombstones;
+
+  // References resolve against every surviving entity, trashed or not:
+  // a trashed incident keeps its relations, pile membership, signals, and
+  // assets so Restore returns it byte-identical (M1).
   const incidentIds = new Set(incidents.map(i=>i.id));
-  const piles = (Array.isArray(value.piles) ? value.piles : []).map(normalizePile).filter((v): v is Pile => Boolean(v));
   const pileIds = new Set(piles.map(p=>p.id));
   const cleanIncidents = incidents.map(i=>({...i,pileIds:i.pileIds.filter(id=>pileIds.has(id)),relatedIncidentIds:i.relatedIncidentIds.filter(id=>incidentIds.has(id)&&id!==i.id)}));
-  const signals = (Array.isArray(value.signals) ? value.signals : []).map(normalizeSignal).filter((v): v is Signal => Boolean(v)).map(s=>({...s,incidentId:s.incidentId && incidentIds.has(s.incidentId) ? s.incidentId : undefined}));
-  const assets = (Array.isArray(value.assets) ? value.assets : []).map(normalizeAsset).filter((v): v is Asset => Boolean(v)).map(a=>({...a,incidentId:a.incidentId && incidentIds.has(a.incidentId) ? a.incidentId : undefined}));
+  const cleanSignals = signals.map(s=>({...s,incidentId:s.incidentId && incidentIds.has(s.incidentId) ? s.incidentId : undefined}));
+  const cleanAssets = assets.map(a=>({...a,incidentId:a.incidentId && incidentIds.has(a.incidentId) ? a.incidentId : undefined}));
   const activity = (Array.isArray(value.activity) ? value.activity : []).map(normalizeActivity).filter((v): v is ActivityEvent => Boolean(v)).map(a=>({...a,incidentId:a.incidentId && incidentIds.has(a.incidentId) ? a.incidentId : undefined}));
   const positions: Record<string,Position> = {};
   if (isRecord(value.positions)) for (const [id,pos] of Object.entries(value.positions)) if (incidentIds.has(id)) { const clean=normalizePosition(pos); if(clean) positions[id]=clean; }
   const separatedPositions = separateIdenticalPositions(cleanIncidents,positions);
-  const savedLayouts = (Array.isArray(value.savedLayouts) ? value.savedLayouts : []).map(normalizeLayout).filter((v): v is SavedLayout => Boolean(v));
   const spatialBundles = (Array.isArray(value.spatialBundles) ? value.spatialBundles : []).map(normalizeSpatialBundle).filter((v): v is SpatialBundle => Boolean(v)).map(bundle => ({
     ...bundle,
-    members: bundle.members.filter(member => member.kind === 'incident' ? incidentIds.has(member.id) : member.kind === 'signal' ? signals.some(signal => signal.id === member.id) : member.kind === 'asset' ? assets.some(asset => asset.id === member.id) : true),
+    members: bundle.members.filter(member => member.kind === 'incident' ? incidentIds.has(member.id) : member.kind === 'signal' ? cleanSignals.some(signal => signal.id === member.id) : member.kind === 'asset' ? cleanAssets.some(asset => asset.id === member.id) : true),
     pileId: bundle.pileId && pileIds.has(bundle.pileId) ? bundle.pileId : undefined,
   })).filter(bundle => bundle.members.length >= 2);
-  const tombstones = pruneTombstones((Array.isArray(value.tombstones) ? value.tombstones : []).map(normalizeTombstone).filter((v): v is Tombstone => Boolean(v)));
-  const tombstoneFor = (kind: TombstoneKind, id: string) => tombstones.find(t => t.kind === kind && t.id === id);
-  // A tombstone deletes its entity unless the entity was edited after the
-  // deletion (a genuine resurrection, e.g. restored on another client).
-  const liveIncidents = cleanIncidents.filter(i => { const t = tombstoneFor('incident', i.id); return !t || i.updatedAt > t.deletedAt; });
-  const liveIncidentIds = new Set(liveIncidents.map(i=>i.id));
-  const livePiles = piles.filter(pl => { const t = tombstoneFor('pile', pl.id); return !t || pl.updatedAt > t.deletedAt; });
-  const livePileIds = new Set(livePiles.map(pl=>pl.id));
-  const liveSignals = signals.filter(sg => { const t = tombstoneFor('signal', sg.id); return (!t || sg.updatedAt > t.deletedAt); }).map(sg=>({...sg,incidentId:sg.incidentId && liveIncidentIds.has(sg.incidentId) ? sg.incidentId : undefined}));
-  const liveAssets = assets.filter(a => { const t = tombstoneFor('asset', a.id); return (!t || a.updatedAt > t.deletedAt); }).map(a=>({...a,incidentId:a.incidentId && liveIncidentIds.has(a.incidentId) ? a.incidentId : undefined}));
-  const liveActivity = activity.map(a=>({...a,incidentId:a.incidentId && liveIncidentIds.has(a.incidentId) ? a.incidentId : undefined}));
-  const livePositions: Record<string,Position> = {};
-  for (const [id,pos] of Object.entries(separatedPositions)) if (liveIncidentIds.has(id)) livePositions[id]=pos;
-  const liveBundles = spatialBundles.map(bundle => ({
-    ...bundle,
-    members: bundle.members.filter(member => member.kind === 'incident' ? liveIncidentIds.has(member.id) : member.kind === 'signal' ? liveSignals.some(signal => signal.id === member.id) : member.kind === 'asset' ? liveAssets.some(asset => asset.id === member.id) : true),
-    pileId: bundle.pileId && livePileIds.has(bundle.pileId) ? bundle.pileId : undefined,
-  })).filter(bundle => bundle.members.length >= 2);
-  const finalIncidents = liveIncidents.map(i=>({...i,pileIds:i.pileIds.filter(id=>livePileIds.has(id)),relatedIncidentIds:i.relatedIncidentIds.filter(id=>liveIncidentIds.has(id)&&id!==i.id)}));
+  const liveIncidentIds = new Set(cleanIncidents.filter(i => i.deletedAt === undefined).map(i=>i.id));
   const updatedAt = Math.max(
     0, finite(value.updatedAt, 0),
-    ...finalIncidents.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...livePiles.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...liveSignals.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...liveAssets.flatMap(item => [item.createdAt, item.updatedAt]),
-    ...liveActivity.map(item => item.createdAt),
-    ...savedLayouts.map(item => item.createdAt),
-    ...liveBundles.flatMap(item => [item.createdAt,item.updatedAt]),
+    ...cleanIncidents.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...piles.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...cleanSignals.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...cleanAssets.flatMap(item => [item.createdAt, item.updatedAt]),
+    ...activity.map(item => item.createdAt),
+    ...savedLayouts.flatMap(item => [item.createdAt, item.updatedAt ?? 0]),
+    ...spatialBundles.flatMap(item => [item.createdAt,item.updatedAt]),
     ...tombstones.map(item => item.deletedAt),
   );
   return {
     schemaVersion:2,
     updatedAt,
-    incidents:finalIncidents,
-    piles:livePiles,
-    signals:liveSignals,
-    assets:liveAssets,
-    activity:liveActivity.slice(0,5000),
-    positions:livePositions,
+    incidents:cleanIncidents,
+    piles,
+    signals:cleanSignals,
+    assets:cleanAssets,
+    activity:activity.slice(0,ACTIVITY_CAP),
+    positions:separatedPositions,
     savedLayouts:savedLayouts.slice(0,50),
-    spatialBundles:liveBundles.slice(0,200),
+    spatialBundles:spatialBundles.slice(0,200),
     tombstones,
     selectedIncidentId:typeof value.selectedIncidentId === 'string' && liveIncidentIds.has(value.selectedIncidentId) ? value.selectedIncidentId : undefined,
   };
@@ -454,9 +507,34 @@ export function importWorkspace(raw: string): WorkspaceState | null {
   } catch { return null; }
 }
 
-export function event(type:string,label:string,incidentId?:string): ActivityEvent { return {id:uid(),type,label,incidentId,createdAt:now()}; }
+export interface ActivityEventOptions {
+  entityKind?: ActivityEvent['entityKind'];
+  entityId?: string;
+  editCount?: number;
+}
+
+export function event(type:string,label:string,incidentId?:string,options:ActivityEventOptions={}): ActivityEvent {
+  return {id:uid(),type,label,incidentId,createdAt:now(),entityKind:options.entityKind,entityId:options.entityId,editCount:options.editCount};
+}
+
+/**
+ * Coalesce repeated incident edits into one Tape event per editing
+ * session (M2). The newest event opens the session; further edits to the
+ * same incident within ACTIVITY_EDIT_SESSION_MS update that event's
+ * timestamp and edit count instead of appending per-keystroke noise.
+ * Any other newest event (or an expired session) starts a fresh event.
+ */
+export function appendCoalescedIncidentEdit(activity: ActivityEvent[], incidentId: string, at: number = now()): ActivityEvent[] {
+  const head = activity[0];
+  if (head && head.type === 'incident' && head.label === 'Updated incident' && head.incidentId === incidentId && at - head.createdAt <= ACTIVITY_EDIT_SESSION_MS) {
+    const updated: ActivityEvent = { ...head, createdAt: at, editCount: (head.editCount ?? 1) + 1 };
+    return [updated, ...activity.slice(1)].slice(0, ACTIVITY_CAP);
+  }
+  return [{ id: uid(), type: 'incident', label: 'Updated incident', incidentId, createdAt: at }, ...activity].slice(0, ACTIVITY_CAP);
+}
+
 export function newIncident(name='UNNAMED INCIDENT'): Incident { return {id:uid(),name,kind:'NEW / UNKNOWN',tagline:'It exists now. Figure out what it wants.',description:'',nextMove:'',heat:50,open:0,done:0,status:'FERAL',priority:'MEDIUM',tags:['new'],pileIds:[],relatedIncidentIds:[],archived:false,createdAt:now(),updatedAt:now()}; }
 export function newPile(name='NEW PILE'): Pile { const ts=now(); return {id:uid(),name,stamp:'CONTROLLED MESS',collapsed:false,createdAt:ts,updatedAt:ts}; }
 export function newSignal(textValue:string,type:SignalType='spark',incidentId?:string): Signal { const ts=now(); return {id:uid(),text:textValue,type,incidentId,pinned:false,done:false,createdAt:ts,updatedAt:ts}; }
 export function newAsset(name:string, kind:Asset['kind']='other', uri?:string, incidentId?:string, source:AssetSource='reference'): Asset { const ts=now(); return {id:uid(),name,kind,source,uri,incidentId,tags:[],favorite:false,archived:false,createdAt:ts,updatedAt:ts}; }
-export function newLayout(name:string, positions:Record<string,Position>): SavedLayout { return {id:uid(),name,positions:typeof structuredClone === 'function' ? structuredClone(positions) : JSON.parse(JSON.stringify(positions)) as Record<string,Position>,createdAt:now()}; }
+export function newLayout(name:string, positions:Record<string,Position>): SavedLayout { const ts=now(); return {id:uid(),name,positions:typeof structuredClone === 'function' ? structuredClone(positions) : JSON.parse(JSON.stringify(positions)) as Record<string,Position>,createdAt:ts,updatedAt:ts}; }
