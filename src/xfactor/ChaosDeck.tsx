@@ -315,6 +315,10 @@ export default function ChaosDeck() {
       for (const asset of prev.assets) {
         if (asset.blobKey && !nextBlobKeys.has(asset.blobKey)) void deleteAssetBlob(asset.blobKey).catch(() => undefined);
       }
+      // Persist synchronously so a commit flushed during pagehide
+      // (reload inside the edit debounce window) is durable before
+      // teardown; the save effect re-saves and surfaces errors.
+      saveWorkspace(next);
       return next;
     });
   }

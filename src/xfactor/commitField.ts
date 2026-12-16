@@ -74,6 +74,27 @@ export function createCommitController(
 }
 
 /**
+ * Flush pending edits when the page is being torn down (reload, tab
+ * close, navigation). React unmount cleanups do not run on page
+ * teardown, so without this an edit typed inside the debounce window
+ * would be lost on reload. Returns an unsubscribe function.
+ */
+export function flushOnPageHide(
+  controller: CommitController,
+  target: Pick<EventTarget, 'addEventListener' | 'removeEventListener'> | undefined =
+    typeof window !== 'undefined' ? window : undefined,
+): () => void {
+  if (!target) return () => undefined;
+  const flush = () => controller.flush();
+  target.addEventListener('pagehide', flush);
+  target.addEventListener('beforeunload', flush);
+  return () => {
+    target.removeEventListener('pagehide', flush);
+    target.removeEventListener('beforeunload', flush);
+  };
+}
+
+/**
  * React binding for CommitController. `identity` identifies the edited
  * entity (incident id): when it changes, pending edits flush to the old
  * entity (through the old entity's commit function) before the draft
@@ -123,6 +144,10 @@ export function useCommittedField(
     boundRef.current?.controller.flush();
     boundRef.current?.controller.dispose();
   }, []);
+
+  // Page teardown (reload / tab close) skips React unmount cleanups;
+  // flush the bound controller on pagehide so in-debounce edits survive.
+  useEffect(() => flushOnPageHide(boundRef.current!.controller), [identity]);
 
   const controller = boundRef.current.controller;
   return {

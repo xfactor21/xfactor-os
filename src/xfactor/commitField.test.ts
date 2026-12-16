@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { COMMIT_DEBOUNCE_MS, createCommitController } from './commitField';
+import { COMMIT_DEBOUNCE_MS, createCommitController, flushOnPageHide } from './commitField';
 
 beforeEach(() => vi.useFakeTimers());
 afterEach(() => vi.useRealTimers());
@@ -75,5 +75,20 @@ describe('createCommitController (M2)', () => {
     controller.dispose();
     vi.advanceTimersByTime(COMMIT_DEBOUNCE_MS * 2);
     expect(commits).toEqual([]);
+  });
+
+  it('pagehide flushes an in-debounce edit so reload cannot lose it', () => {
+    const commits: string[] = [];
+    const controller = createCommitController('old', value => commits.push(value));
+    const target = new EventTarget();
+    const unsubscribe = flushOnPageHide(controller, target);
+    controller.setValue('typed 150ms before reload');
+    target.dispatchEvent(new Event('pagehide'));
+    expect(commits).toEqual(['typed 150ms before reload']);
+    // Unsubscribed listeners no longer flush.
+    controller.setValue('after unsubscribe');
+    unsubscribe();
+    target.dispatchEvent(new Event('pagehide'));
+    expect(commits).toEqual(['typed 150ms before reload']);
   });
 });

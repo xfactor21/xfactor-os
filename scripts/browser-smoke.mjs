@@ -36,7 +36,15 @@ await check('incident creation and persistence', async () => {
   const name = page.locator('.blackbox-name');
   await name.waitFor();
   await name.fill('BROWSER SMOKE INCIDENT');
-  await page.waitForTimeout(150);
+  // Phase 2 (M2): Blackbox fields commit on Enter/blur/debounce, not per
+  // keystroke. Commit explicitly and prove the workspace persisted the
+  // name before reloading (the old 150ms wait assumed per-keystroke saves).
+  await name.press('Enter');
+  await page.waitForFunction(() => {
+    const raw = localStorage.getItem('xfactor-os-workspace-v2');
+    if (!raw) return false;
+    try { return JSON.parse(raw).incidents?.some(i => i.name === 'BROWSER SMOKE INCIDENT'); } catch { return false; }
+  });
   await page.reload({ waitUntil: 'networkidle' });
   await page.getByText('BROWSER SMOKE INCIDENT').first().waitFor();
 });
