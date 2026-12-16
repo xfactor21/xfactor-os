@@ -6,6 +6,9 @@ import { useCommittedField } from './commitField';
 import type { MatterMaterial, MatterSlot, PlasmaController, PlasmaLook, PlasmaPolicy } from './plasmaMode';
 import { beginMomentum, joinedAny, momentumTarget, sampleMomentum, type PointerMomentum } from './spatialPhysics';
 import { loadM6Settings } from './m6Settings';
+import type { SignalMetrics } from './signalMetrics';
+import SignalMetricsPanel from './SignalMetricsPanel';
+import { MotionSlider } from './motion';
 import './plasmaMode.css';
 
 interface PlasmaSignalWorkspaceProps {
@@ -17,6 +20,8 @@ interface PlasmaSignalWorkspaceProps {
   onUpdate: (id: string, changes: Partial<Signal>) => void;
   onDelete: (signal: Signal) => void;
   plasma: PlasmaController;
+  metrics?: SignalMetrics;
+  onOpenIncident?: (incidentId: string) => void;
   onBundle?: (firstId: string, secondId: string) => void;
 }
 
@@ -416,6 +421,8 @@ export default function PlasmaSignalWorkspace({
   onUpdate,
   onDelete,
   plasma,
+  metrics,
+  onOpenIncident,
   onBundle,
 }: PlasmaSignalWorkspaceProps) {
   const stage = useRef<HTMLDivElement>(null);
@@ -475,6 +482,8 @@ export default function PlasmaSignalWorkspace({
       <div className="plasma-page-state" aria-label="Spatial mode status"><small>GLOBAL DISPLAY //</small><b>{status}</b><span>Use the NORMAL / PLASMA / MATTER control in the top bar from any room.</span></div>
     </div>
 
+    {metrics && <SignalMetricsPanel metrics={metrics} onOpenIncident={id => onOpenIncident?.(id)}/>}
+
     <div className="signal-toolbar plasma-toolbar">
       <Search size={14}/><input value={query} placeholder="FILTER THE LEAK..." onChange={event => onQueryChange(event.target.value)}/><span>{signals.length} TOTAL</span>
       {plasma.active && <><button className={scope === 'incident' ? 'active' : ''} disabled={!selectedIncidentId} onClick={() => setScope('incident')}>CURRENT INCIDENT</button><button className={scope === 'all' ? 'active' : ''} onClick={() => setScope('all')}>ALL SIGNALS</button></>}
@@ -485,8 +494,8 @@ export default function PlasmaSignalWorkspace({
         <div className="plasma-control-group"><span>KEEP IT ON //</span>{(['session', '30m', 'remember'] as PlasmaPolicy[]).map(policy => <button key={policy} className={plasma.policy === policy ? 'active' : ''} onClick={() => plasma.setPolicy(policy)}>{policy === 'session' ? 'THIS SESSION' : policy === '30m' ? '30 MIN' : 'UNTIL OFF'}</button>)}</div>
         <div className="plasma-control-group"><span>LOOK //</span>{(['neon-x', 'pink-riot', 'afterglow'] as PlasmaLook[]).map(look => <button key={look} className={plasma.look === look ? 'active' : ''} onClick={() => plasma.setLook(look)}>{look === 'neon-x' ? 'NEON X' : look === 'pink-riot' ? 'PINK RIOT' : 'AFTERGLOW'}</button>)}</div>
         {plasma.mode === 'plasma' ? <>
-          <label><span>FROST {Math.round(plasma.frost * 100)}%</span><input type="range" min="0" max="0.75" step="0.05" value={plasma.frost} onChange={event => plasma.setFrost(Number(event.target.value))}/></label>
-          <label><span>FUSION {Math.round(plasma.blend)}px</span><input type="range" min="8" max="52" step="2" value={plasma.blend} onChange={event => plasma.setBlend(Number(event.target.value))}/></label>
+          <label><span>FROST {Math.round(plasma.frost * 100)}%</span><MotionSlider ariaLabel="Plasma frost" value={plasma.frost} min={0} max={0.75} step={0.05} format={v => `${Math.round(v * 100)}%`} onChange={v => plasma.setFrost(v)}/></label>
+          <label><span>FUSION {Math.round(plasma.blend)}px</span><MotionSlider ariaLabel="Plasma fusion" value={plasma.blend} min={8} max={52} step={2} format={v => `${Math.round(v)}px`} onChange={v => plasma.setBlend(v)}/></label>
         </> : <div className="matter-map" data-plasma-nodrag>
           <span>MATTER MAP //</span>
           {MATTER_SLOTS.map(({ slot, label }) => <label key={slot}>{label}<select value={plasma.matterMap[slot]} onChange={event => plasma.setMatterMaterial(slot, event.target.value as MatterMaterial)}>{MATERIAL_OPTIONS.map(material => <option key={material} value={material}>{material.toUpperCase()}</option>)}</select></label>)}

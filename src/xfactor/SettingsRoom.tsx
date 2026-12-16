@@ -1,5 +1,20 @@
-import { useEffect, useState } from 'react';
-import { Command, Gauge, HardDrive, MonitorCog, RotateCcw, Settings2, Sparkles, Trash2, Type } from 'lucide-react';
+import { useEffect, useState, type ReactNode } from 'react';
+import { ChevronDown, Command, Gauge, HardDrive, MonitorCog, RotateCcw, Settings2, Sparkles, Trash2, Type } from 'lucide-react';
+import { MotionSlider } from './motion';
+
+/** Settings accordion card (Accordion primitive: 180° chevron, 320ms). */
+function SettingCard({ icon, title, detail, wide, children }: { icon: ReactNode; title: string; detail: string; wide?: boolean; children: ReactNode }) {
+  const [open, setOpen] = useState(true);
+  return (
+    <section className={`m6-setting-card ${wide ? 'wide' : ''} xf-accordion ${open ? 'is-open' : ''}`}>
+      <button className="m6-setting-title xf-accordion-head" aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        {icon}<div><b>{title}</b><span>{detail}</span></div>
+        <ChevronDown size={15} className="xf-accordion-chevron" aria-hidden="true" />
+      </button>
+      <div className="xf-accordion-body"><div className="xf-accordion-inner">{children}</div></div>
+    </section>
+  );
+}
 import { DEFAULT_M6_SETTINGS, loadM6Settings, saveM6Settings, type M6Settings } from './m6Settings';
 import { countAssetBlobs, storageEstimate } from './assetStore';
 import { storageFailureMessage } from './safeStorage';
@@ -52,47 +67,40 @@ export default function SettingsRoom() {
     </div>
 
     <div className="m6-settings-grid">
-      <section className="m6-setting-card">
-        <div className="m6-setting-title"><Type/><div><b>READABILITY</b><span>Stop making users squint.</span></div></div>
-        <label>UI SCALE <strong>{Math.round(settings.uiScale * 100)}%</strong><input type="range" min=".95" max="1.45" step=".05" value={settings.uiScale} onChange={e => patch('uiScale', Number(e.target.value))}/></label>
-        <label>ICON SCALE <strong>{Math.round(settings.iconScale * 100)}%</strong><input type="range" min=".9" max="1.5" step=".05" value={settings.iconScale} onChange={e => patch('iconScale', Number(e.target.value))}/></label>
-      </section>
+      <SettingCard icon={<Type/>} title="READABILITY" detail="Stop making users squint.">
+        <label>UI SCALE <strong>{Math.round(settings.uiScale * 100)}%</strong><MotionSlider ariaLabel="UI scale" value={settings.uiScale} min={0.95} max={1.45} step={0.05} format={v => `${Math.round(v * 100)}%`} onChange={v => patch('uiScale', v)}/></label>
+        <label>ICON SCALE <strong>{Math.round(settings.iconScale * 100)}%</strong><MotionSlider ariaLabel="Icon scale" value={settings.iconScale} min={0.9} max={1.5} step={0.05} format={v => `${Math.round(v * 100)}%`} onChange={v => patch('iconScale', v)}/></label>
+      </SettingCard>
 
-      <section className="m6-setting-card">
-        <div className="m6-setting-title"><Sparkles/><div><b>SPATIAL ENGINE</b><span>How hard Plasma/Matter hits the GPU.</span></div></div>
+      <SettingCard icon={<Sparkles/>} title="SPATIAL ENGINE" detail="How hard Plasma/Matter hits the GPU.">
         <div className="m6-seg">{(['full','balanced','reduced'] as const).map(v => <button className={settings.spatialFx===v?'active':''} key={v} onClick={() => patch('spatialFx', v)}>{v.toUpperCase()}</button>)}</div>
         <label className="m6-toggle"><input type="checkbox" checked={settings.reduceMotion} onChange={e => patch('reduceMotion', e.target.checked)}/><span>REDUCE MOTION</span></label>
-      </section>
+      </SettingCard>
 
-      <section className="m6-setting-card">
-        <div className="m6-setting-title"><Command/><div><b>COMMAND DECK</b><span>Fast access should always be obvious.</span></div></div>
+      <SettingCard icon={<Command/>} title="COMMAND DECK" detail="Fast access should always be obvious.">
         <label className="m6-toggle"><input type="checkbox" checked={settings.commandFab} onChange={e => patch('commandFab', e.target.checked)}/><span>SHOW COMMAND FAB</span></label>
         <label className="m6-toggle"><input type="checkbox" checked={settings.confirmDeletes} onChange={e => patch('confirmDeletes', e.target.checked)}/><span>CONFIRM DESTRUCTIVE ACTIONS</span></label>
         <p>When on, deletes and backup restores ask first. Either way, deletes move items to Trash with an 8-second undo, and Tape entries can restore them.</p>
-      </section>
+      </SettingCard>
 
-      <section className="m6-setting-card">
-        <div className="m6-setting-title"><Trash2/><div><b>TRASH RETENTION</b><span>Deletes are reversible — for a while.</span></div></div>
+      <SettingCard icon={<Trash2/>} title="TRASH RETENTION" detail="Deletes are reversible — for a while.">
         <p>Deleted incidents, piles, signals, Vault assets, and layouts stay in Trash for <strong>{TRASH_RETENTION_DAYS} days</strong>, then are permanently removed (Vault files included). Restore from the undo toast or from the item's Tape entry. Currently in Trash: <strong>{trashCount}</strong> item{trashCount === 1 ? '' : 's'}.</p>
-      </section>
+      </SettingCard>
 
-      <section className="m6-setting-card">
-        <div className="m6-setting-title"><Gauge/><div><b>BROWSER CAPTURE</b><span>Bounded on purpose. No runaway crawlers.</span></div></div>
-        <label>SUBPAGE DEPTH <strong>{settings.browserCaptureDepth}</strong><input type="range" min="0" max="2" step="1" value={settings.browserCaptureDepth} onChange={e => patch('browserCaptureDepth', Number(e.target.value))}/></label>
-        <label>PAGE CAP <strong>{settings.browserMaxPages}</strong><input type="range" min="4" max="24" step="2" value={settings.browserMaxPages} onChange={e => patch('browserMaxPages', Number(e.target.value))}/></label>
-      </section>
+      <SettingCard icon={<Gauge/>} title="BROWSER CAPTURE" detail="Bounded on purpose. No runaway crawlers.">
+        <label>SUBPAGE DEPTH <strong>{settings.browserCaptureDepth}</strong><MotionSlider ariaLabel="Browser capture subpage depth" value={settings.browserCaptureDepth} min={0} max={2} step={1} format={v => `${Math.round(v)}`} onChange={v => patch('browserCaptureDepth', Math.round(v))}/></label>
+        <label>PAGE CAP <strong>{settings.browserMaxPages}</strong><MotionSlider ariaLabel="Browser capture page cap" value={settings.browserMaxPages} min={4} max={24} step={2} format={v => `${Math.round(v)}`} onChange={v => patch('browserMaxPages', Math.round(v))}/></label>
+      </SettingCard>
 
-      <section className="m6-setting-card wide">
-        <div className="m6-setting-title"><MonitorCog/><div><b>WORKBENCH DEFAULT VIEW</b><span>The cockpit remains resizable; this chooses the opening emphasis.</span></div></div>
+      <SettingCard icon={<MonitorCog/>} title="WORKBENCH DEFAULT VIEW" detail="The cockpit remains resizable; this chooses the opening emphasis." wide>
         <div className="m6-seg">{([
           ['cockpit','COCKPIT'],
           ['code-focus','CODE FOCUS'],
           ['preview-focus','PREVIEW FOCUS'],
         ] as const).map(([value,label]) => <button className={settings.workbenchView===value?'active':''} key={value} onClick={() => patch('workbenchView', value)}>{label}</button>)}</div>
-      </section>
+      </SettingCard>
 
-      <section className="m6-setting-card wide">
-        <div className="m6-setting-title"><HardDrive/><div><b>STORAGE</b><span>What this device is holding, measured — not guessed.</span></div></div>
+      <SettingCard icon={<HardDrive/>} title="STORAGE" detail="What this device is holding, measured — not guessed." wide>
         {saveError && <p role="alert">{saveError}</p>}
         <p>
           {storageInfo.usageMb !== undefined
@@ -102,7 +110,7 @@ export default function SettingsRoom() {
           {storageInfo.workspaceKb && <>Workspace metadata: <strong>{storageInfo.workspaceKb}</strong>.</>}
         </p>
         <p>Backups from the Tape room include Vault files. If storage fills up, export a backup, then remove Vault files you no longer need.</p>
-      </section>
+      </SettingCard>
 
       <section className="m6-setting-card wide m6-settings-note">
         <Settings2/><div><b>LOCAL-FIRST SETTINGS</b><p>These preferences stay on this device. Project content and workspace data keep their existing sync rules.</p></div>

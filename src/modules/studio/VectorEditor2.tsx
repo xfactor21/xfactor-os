@@ -120,6 +120,13 @@ export default function VectorEditor2({ boardId, onExit }: { boardId: string; on
     return () => window.clearTimeout(t);
   }, [boardId, doc]);
 
+  // Studio exit Save flush (M9): write now instead of waiting out the debounce.
+  useEffect(() => {
+    const onFlush = () => safeSetItem(keyFor(boardId), JSON.stringify(doc));
+    window.addEventListener('xfactor:studio-flush', onFlush);
+    return () => window.removeEventListener('xfactor:studio-flush', onFlush);
+  }, [boardId, doc]);
+
   const selectedItems = useMemo(() => doc.items.filter((i) => selected.includes(i.id)), [doc.items, selected]);
   const primary = selectedItems[selectedItems.length - 1] || null;
 
