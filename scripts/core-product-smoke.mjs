@@ -10,9 +10,11 @@ const check = async (label, fn) => {
   try {
     await fn();
     console.log(`PASS: ${label}`);
+    console.log(`::notice::CORE-SMOKE PASS: ${label}`);
   } catch (error) {
     failures.push(`${label}: ${error?.message || error}`);
     console.error(`FAIL: ${label}`);
+    console.error(`::error::CORE-SMOKE FAIL: ${label}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`);
   }
 };
 
