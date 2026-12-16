@@ -75,6 +75,8 @@ export interface Signal {
   done: boolean;
   /** When a task was marked done (M4 metric); cleared when reopened. */
   completedAt?: number;
+  /** Task due date (Phase 4, Command Deck 2.0 `task … due <day>`); end-of-day timestamp. */
+  dueAt?: number;
   createdAt: number;
   updatedAt: number;
   deletedAt?: number;
@@ -113,10 +115,20 @@ export interface ActivityEvent {
   editCount?: number;
 }
 
+/** Floating-window rectangle in CSS pixels, relative to the main area (Phase 4 windowed mode). */
+export interface WindowRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
 export interface SavedLayout {
   id: string;
   name: string;
   positions: Record<string, Position>;
+  /** Windowed-mode rects per incident id, captured with the layout (Phase 4). */
+  windows?: Record<string, WindowRect>;
   createdAt: number;
   updatedAt?: number;
   deletedAt?: number;

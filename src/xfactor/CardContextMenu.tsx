@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Archive, Crosshair, FolderPlus, Trash2 } from 'lucide-react';
+import { Archive, Crosshair, FolderPlus, PictureInPicture2, Trash2 } from 'lucide-react';
 
 /**
  * Incident card context menu (Phase 3, M8).
@@ -21,6 +21,7 @@ export default function CardContextMenu({
   incidentName,
   selectedCount,
   onOpen,
+  onOpenInWindow,
   onArchive,
   onDelete,
   onPileSelection,
@@ -30,6 +31,8 @@ export default function CardContextMenu({
   incidentName: string;
   selectedCount: number;
   onOpen: () => void;
+  /** Phase 4 windowed mode: open the dossier as a floating window. */
+  onOpenInWindow?: () => void;
   onArchive: () => void;
   onDelete: () => void;
   onPileSelection: () => void;
@@ -40,6 +43,7 @@ export default function CardContextMenu({
 
   const items = [
     { label: 'OPEN DOSSIER', icon: Crosshair, action: onOpen },
+    ...(onOpenInWindow ? [{ label: 'OPEN IN WINDOW', icon: PictureInPicture2, action: onOpenInWindow }] : []),
     ...(selectedCount > 1 ? [{ label: `PILE SELECTED (${selectedCount})`, icon: FolderPlus, action: onPileSelection }] : []),
     { label: 'ARCHIVE INCIDENT', icon: Archive, action: onArchive },
     { label: 'DELETE INCIDENT', icon: Trash2, action: onDelete },

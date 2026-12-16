@@ -1,6 +1,13 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ChevronDown, Command, Gauge, HardDrive, MonitorCog, RotateCcw, Settings2, Sparkles, Trash2, Type } from 'lucide-react';
+import { ChevronDown, Command, Gauge, HardDrive, History, MonitorCog, Palette, RotateCcw, Settings2, Sparkles, Trash2, Type } from 'lucide-react';
 import { MotionSlider } from './motion';
+import type { WorkspaceState } from './domain';
+import { ACCENT_PRESETS, MIN_AA_CONTRAST, worstCaseContrast, type AccentPreset } from './theme';
+import {
+  MAX_RESTORE_POINTS, MAX_RESTORE_POINT_BYTES, createRestorePoint, deleteRestorePoint,
+  listRestorePoints, rollbackToRestorePoint, type RestorePointMeta,
+} from './restorePoints';
+import { liveAssets } from './trash';
 
 /** Settings accordion card (Accordion primitive: 180° chevron, 320ms). */
 function SettingCard({ icon, title, detail, wide, children }: { icon: ReactNode; title: string; detail: string; wide?: boolean; children: ReactNode }) {
@@ -21,13 +28,62 @@ import { storageFailureMessage } from './safeStorage';
 import { TRASH_RETENTION_DAYS, WORKSPACE_STORAGE_KEY, loadWorkspace } from './store';
 import { trashedEntities } from './trash';
 
-export default function SettingsRoom() {
+export interface SettingsRoomProps {
+  workspace?: WorkspaceState;
+  appVersion?: string;
+  onRestoreWorkspace?: (workspace: WorkspaceState) => void;
+  onNotice?: (label: string) => void;
+  onSuccess?: (label: string) => void;
+}
+
+export default function SettingsRoom(props: SettingsRoomProps) {
+  const { workspace, appVersion = '0.8.2', onRestoreWorkspace, onNotice, onSuccess } = props;
   const [settings, setSettings] = useState<M6Settings>(loadM6Settings);
   const [saveError, setSaveError] = useState<string>();
   const [storageInfo, setStorageInfo] = useState<{ usageMb?: string; quotaMb?: string; vaultFiles?: number; workspaceKb?: string }>({});
+  const [restorePoints, setRestorePoints] = useState<RestorePointMeta[]>([]);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [rollbackConfirm, setRollbackConfirm] = useState<string | null>(null);
+  const currentWorkspace = workspace ?? loadWorkspace();
   const [trashCount] = useState(() => {
     try { return trashedEntities(loadWorkspace()).length; } catch { return 0; }
   });
+
+  const refreshRestorePoints = async () => {
+    try { setRestorePoints(await listRestorePoints()); } catch { setRestorePoints([]); }
+  };
+  useEffect(() => { void refreshRestorePoints(); }, []);
+
+  async function handleCreateRestorePoint() {
+    setRestoreBusy(true);
+    try {
+      const meta = await createRestorePoint(currentWorkspace, 'manual', appVersion);
+      await refreshRestorePoints();
+      onSuccess?.(`RESTORE POINT CREATED — ${meta.counts.incidents} INCIDENTS, ${meta.blobCount} FILES`);
+    } catch {
+      onNotice?.('RESTORE POINT FAILED — STORAGE UNAVAILABLE');
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
+  async function handleRollback(key: string) {
+    setRestoreBusy(true);
+    try {
+      const result = await rollbackToRestorePoint(key, currentWorkspace, appVersion);
+      onRestoreWorkspace?.(result.workspace);
+      await refreshRestorePoints();
+      setRollbackConfirm(null);
+      onSuccess?.('ROLLED BACK — PRE-ROLLBACK SNAPSHOT SAVED');
+    } catch {
+      onNotice?.('ROLLBACK FAILED — WORKSPACE UNCHANGED');
+    } finally {
+      setRestoreBusy(false);
+    }
+  }
+
+  const wallpaperCandidates = liveAssets(currentWorkspace).filter(a => a.kind === 'image' && a.blobKey);
+  const restorePointBytes = restorePoints.reduce((sum, p) => sum + p.bytes, 0);
 
   useEffect(() => {
     const result = saveM6Settings(settings);
@@ -85,6 +141,58 @@ export default function SettingsRoom() {
 
       <SettingCard icon={<Trash2/>} title="TRASH RETENTION" detail="Deletes are reversible — for a while.">
         <p>Deleted incidents, piles, signals, Vault assets, and layouts stay in Trash for <strong>{TRASH_RETENTION_DAYS} days</strong>, then are permanently removed (Vault files included). Restore from the undo toast or from the item's Tape entry. Currently in Trash: <strong>{trashCount}</strong> item{trashCount === 1 ? '' : 's'}.</p>
+      </SettingCard>
+
+      <SettingCard icon={<Palette/>} title="THEME" detail="Accent, wallpaper, density. Brand artwork never recolors." wide>
+        <div className="m6-seg" role="group" aria-label="Accent preset">
+          {(Object.keys(ACCENT_PRESETS) as Array<Exclude<AccentPreset, 'custom'>>).map(preset => (
+            <button key={preset} className={settings.accent === preset ? 'active' : ''} onClick={() => patch('accent', preset)}>
+              <span className="xf-accent-swatch" style={{ background: ACCENT_PRESETS[preset].accent }} aria-hidden="true"/> {preset.toUpperCase()}
+            </button>
+          ))}
+          <button className={settings.accent === 'custom' ? 'active' : ''} onClick={() => patch('accent', 'custom')}>CUSTOM</button>
+        </div>
+        {settings.accent === 'custom' && (
+          <label>CUSTOM ACCENT <input type="color" aria-label="Custom accent color" value={settings.customAccent} onChange={e => patch('customAccent', e.target.value)}/></label>
+        )}
+        <div className="m6-seg" role="group" aria-label="Card density">
+          <button className={settings.density === 'comfortable' ? 'active' : ''} onClick={() => patch('density', 'comfortable')}>COMFORTABLE</button>
+          <button className={settings.density === 'compact' ? 'active' : ''} onClick={() => patch('density', 'compact')}>COMPACT</button>
+        </div>
+        <label>FLOOR WALLPAPER
+          <select aria-label="Floor wallpaper image" value={settings.wallpaperAssetId ?? ''} onChange={e => patch('wallpaperAssetId', e.target.value || undefined)}>
+            <option value="">NONE</option>
+            {wallpaperCandidates.map(asset => <option key={asset.id} value={asset.id}>{asset.name}</option>)}
+          </select>
+        </label>
+        {wallpaperCandidates.length === 0 && <p>Vault an image file to use it as Floor wallpaper.</p>}
+        {settings.wallpaperAssetId && <>
+          <label>DIM <strong>{Math.round(settings.wallpaperDim * 100)}%</strong><MotionSlider ariaLabel="Wallpaper dim" value={settings.wallpaperDim} min={0} max={0.95} step={0.01} format={v => `${Math.round(v * 100)}%`} onChange={v => patch('wallpaperDim', v)}/></label>
+          <label>BLUR <strong>{settings.wallpaperBlur}px</strong><MotionSlider ariaLabel="Wallpaper blur" value={settings.wallpaperBlur} min={0} max={24} step={1} format={v => `${Math.round(v)}px`} onChange={v => patch('wallpaperBlur', Math.round(v))}/></label>
+          <p>Text contrast over this wallpaper is at least <strong>{worstCaseContrast(settings.wallpaperDim).toFixed(1)}:1</strong> even against a pure-white image{worstCaseContrast(settings.wallpaperDim) >= MIN_AA_CONTRAST ? ' — meets AA (4.5:1).' : ' — below AA 4.5:1; raise DIM to restore it.'}</p>
+        </>}
+      </SettingCard>
+
+      <SettingCard icon={<History/>} title="RESTORE POINTS" detail="Snapshots before imports, conflicts, and each new day." wide>
+        <p>Up to {MAX_RESTORE_POINTS} points, {(MAX_RESTORE_POINT_BYTES / 1024 / 1024).toFixed(0)} MB total — currently <strong>{restorePoints.length}</strong> point{restorePoints.length === 1 ? '' : 's'} using <strong>{(restorePointBytes / 1024 / 1024).toFixed(1)} MB</strong>. Rolling back snapshots the current state first, so a rollback is itself reversible.</p>
+        <button className="xf-big-action" disabled={restoreBusy} onClick={() => void handleCreateRestorePoint()}>CREATE RESTORE POINT</button>
+        {restorePoints.length === 0 ? <p>No restore points yet. One is created automatically before imports and on the first load of each day.</p> : (
+          <div className="xf-restore-list">
+            {restorePoints.map(point => (
+              <div className="xf-restore-row" key={point.key}>
+                <div>
+                  <b>{new Date(point.createdAt).toLocaleString()}</b>
+                  <span>{point.reason.toUpperCase()} · {point.full ? `FULL (${point.blobCount} FILES)` : 'METADATA ONLY'} · {point.counts.incidents} INCIDENTS · {point.counts.assets} ASSETS · {point.counts.signals} SIGNALS · {(point.bytes / 1024 / 1024).toFixed(1)} MB</span>
+                </div>
+                {rollbackConfirm === point.key ? (
+                  <span><button disabled={restoreBusy} onClick={() => void handleRollback(point.key)}>ROLL BACK NOW</button> <button onClick={() => setRollbackConfirm(null)}>CANCEL</button></span>
+                ) : (
+                  <span><button disabled={restoreBusy} onClick={() => setRollbackConfirm(point.key)}>ROLL BACK</button> <button disabled={restoreBusy} aria-label="Delete restore point" onClick={() => void deleteRestorePoint(point.key).then(refreshRestorePoints)}><Trash2 size={12}/></button></span>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
       </SettingCard>
 
       <SettingCard icon={<Gauge/>} title="BROWSER CAPTURE" detail="Bounded on purpose. No runaway crawlers.">

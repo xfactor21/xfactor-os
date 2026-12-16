@@ -45,6 +45,7 @@ function stubMatchMedia() {
 
 beforeEach(() => {
   resetTestStorage();
+  sessionStorage.clear();
   stubMatchMedia();
   Element.prototype.scrollIntoView = vi.fn();
   // Keep the first-run tutorial out of these tests.
@@ -180,5 +181,240 @@ describe('ChaosDeck Phase 3 integration', () => {
     fireEvent.keyDown(window, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: 'Account and cloud sync' })).toBeNull();
     expect(document.activeElement).toBe(accountButton);
+  });
+});
+
+describe('ChaosDeck Phase 4 integration', () => {
+  function seedTwoIncidents() {
+    const now = Date.now();
+    const incident = (id: string, name: string) => ({
+      id, name, kind: 'TEST', tagline: '', description: '', nextMove: '', heat: 50, open: 0, done: 0,
+      status: 'LIVE', priority: 'MEDIUM', tags: [], pileIds: [], relatedIncidentIds: [], archived: false,
+      createdAt: now, updatedAt: now,
+    });
+    localStorage.setItem('xfactor-os-workspace-v2', JSON.stringify({
+      schemaVersion: 2, updatedAt: now,
+      incidents: [incident('inc-a', 'ALPHA ONE'), incident('inc-b', 'BETA TWO')],
+      piles: [], signals: [], assets: [], activity: [],
+      positions: { 'inc-a': { x: 5, y: 10, rotation: 0 }, 'inc-b': { x: 55, y: 12, rotation: 0 } },
+      savedLayouts: [], spatialBundles: [], tombstones: [], selectedIncidentId: 'inc-a',
+    }));
+  }
+
+  it('full keyboard loop: arrows focus, Space selects two, P piles them, 1 returns to Floor', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    const cardA = await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    cardA.focus();
+    expect(document.activeElement).toBe(cardA);
+
+    // ArrowRight moves focus spatially to BETA TWO.
+    fireEvent.keyDown(cardA, { key: 'ArrowRight' });
+    const cardB = screen.getByRole('button', { name: /BETA TWO — open incident dossier/ });
+    await vi.waitFor(() => expect(document.activeElement).toBe(cardB));
+    expect(cardB.className).toContain('kb-focused');
+
+    // Space adds BETA to the selection (ALPHA starts selected).
+    fireEvent.keyDown(cardB, { key: ' ' });
+    expect(cardA.className).toContain('selected');
+    expect(cardB.className).toContain('selected');
+    // Space again toggles BETA back off; once more re-adds it.
+    fireEvent.keyDown(cardB, { key: ' ' });
+    expect(cardB.className).not.toContain('selected');
+    fireEvent.keyDown(cardB, { key: ' ' });
+    expect(cardB.className).toContain('selected');
+
+    // P piles the selection; number key 1 returns to the Floor.
+    fireEvent.keyDown(window, { key: 'p' });
+    expect(await screen.findByText('ORGANIZED DISORGANIZATION.')).toBeTruthy();
+    expect(screen.getByText('2 INCIDENTS')).toBeTruthy();
+    fireEvent.keyDown(window, { key: '1' });
+    expect(await screen.findByText('EVERYTHING, EVERYWHERE.')).toBeTruthy();
+
+    // Enter opens the dossier.
+    const cardAgain = screen.getByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    cardAgain.focus();
+    fireEvent.keyDown(cardAgain, { key: 'Enter' });
+    expect(await screen.findByText(/BLACKBOX \/\/ CURRENT INCIDENT/)).toBeTruthy();
+
+    // Add a task from the Blackbox, then return to the Floor with 1.
+    const loopInput = screen.getByPlaceholderText('ADD AN OPEN LOOP...');
+    fireEvent.change(loopInput, { target: { value: 'keyboard loop task' } });
+    fireEvent.keyDown(loopInput, { key: 'Enter' });
+    expect((await screen.findAllByText(/keyboard loop task/)).length).toBeGreaterThan(0);
+    (document.activeElement as HTMLElement)?.blur();
+    fireEvent.keyDown(window, { key: '2' });
+    expect(await screen.findByText('ORGANIZED DISORGANIZATION.')).toBeTruthy();
+    fireEvent.keyDown(window, { key: '1' });
+    expect(await screen.findByText('EVERYTHING, EVERYWHERE.')).toBeTruthy();
+  });
+
+  it('Alt+arrows nudge the focused card and persist the position', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    const cardA = await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    cardA.focus();
+    fireEvent.keyDown(cardA, { key: 'ArrowRight', altKey: true });
+    await vi.waitFor(() => {
+      const raw = JSON.parse(localStorage.getItem('xfactor-os-workspace-v2')!);
+      expect(raw.positions['inc-a'].x).toBe(6);
+    });
+    fireEvent.keyDown(cardA, { key: 'ArrowDown', altKey: true, shiftKey: true });
+    await vi.waitFor(() => {
+      const raw = JSON.parse(localStorage.getItem('xfactor-os-workspace-v2')!);
+      expect(raw.positions['inc-a'].y).toBe(15);
+    });
+  });
+
+  it('Ctrl+Z restores a delete beyond the toast, but never inside a text field', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete incident' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'MOVE TO TRASH' }));
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: /ALPHA ONE — open incident dossier/ })).toBeNull());
+
+    // Inside Hotwire, Ctrl+Z is native text undo — the delete stands.
+    const hotwire = screen.getByPlaceholderText(/THROW A THOUGHT/);
+    hotwire.focus();
+    fireEvent.keyDown(hotwire, { key: 'z', ctrlKey: true });
+    expect(screen.queryByRole('button', { name: /ALPHA ONE — open incident dossier/ })).toBeNull();
+
+    // Outside editable fields, Ctrl+Z restores from Trash.
+    (document.activeElement as HTMLElement)?.blur();
+    fireEvent.keyDown(window, { key: 'z', ctrlKey: true });
+    expect(await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ })).toBeTruthy();
+  });
+
+  it('Trash view restores with days remaining; Delete forever is final', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.click(screen.getByRole('button', { name: 'Delete incident' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'MOVE TO TRASH' }));
+    await vi.waitFor(() => expect(screen.queryByRole('button', { name: /ALPHA ONE — open incident dossier/ })).toBeNull());
+
+    fireEvent.click(screen.getByRole('button', { name: /TRASH/ }));
+    expect(await screen.findByText('DELETED, NOT GONE — YET.')).toBeTruthy();
+    expect(screen.getByText(/30 DAYS LEFT/)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /RESTORE/ }));
+    fireEvent.keyDown(window, { key: '1' });
+    expect(await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ })).toBeTruthy();
+  });
+
+  it('windowed mode: Blackbox window minimizes to a chip and restores', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.click(screen.getByRole('button', { name: /WINDOWS/ }));
+    const win = await screen.findByRole('dialog', { name: /BLACKBOX \/\/ ALPHA ONE/ });
+    expect(win).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Minimize BLACKBOX/ }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: /BLACKBOX \/\/ ALPHA ONE/ })).toBeNull());
+    fireEvent.click(screen.getByRole('button', { name: /BLACKBOX \/\/ ALPHA ONE/ }));
+    expect(await screen.findByRole('dialog', { name: /BLACKBOX \/\/ ALPHA ONE/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /Close BLACKBOX/ }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: /BLACKBOX \/\/ ALPHA ONE/ })).toBeNull());
+    // Session persistence: the enabled flag + windows survive a reload.
+    const session = JSON.parse(sessionStorage.getItem('xfactor-windows-session-v1')!);
+    expect(session.enabled).toBe(true);
+  });
+
+  it('windowed mode off returns to single-window with no workspace loss', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.click(screen.getByRole('button', { name: /WINDOWS/ }));
+    expect(await screen.findByRole('dialog', { name: /BLACKBOX \/\/ ALPHA ONE/ })).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /WINDOWED/ }));
+    await vi.waitFor(() => expect(screen.queryByRole('dialog', { name: /BLACKBOX \/\/ ALPHA ONE/ })).toBeNull());
+    expect(screen.getByRole('button', { name: /ALPHA ONE — open incident dossier/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /BETA TWO — open incident dossier/ })).toBeTruthy();
+  });
+
+  it('theme wallpaper renders on the Floor from a Vault image', async () => {
+    const { putAssetBlob } = await import('./assetStore');
+    // jsdom's Blob does not survive fake-indexeddb's structured clone; Node's does.
+    const { Blob: NodeBlob } = await import('node:buffer');
+    await putAssetBlob('file-wall-1', new NodeBlob(['img'], { type: 'image/png' }) as unknown as Blob);
+    const now = Date.now();
+    localStorage.setItem('xfactor-os-workspace-v2', JSON.stringify({
+      schemaVersion: 2, updatedAt: now,
+      incidents: [{ id: 'inc-a', name: 'ALPHA ONE', kind: 'TEST', tagline: '', description: '', nextMove: '', heat: 50, open: 0, done: 0, status: 'LIVE', priority: 'MEDIUM', tags: [], pileIds: [], relatedIncidentIds: [], archived: false, createdAt: now, updatedAt: now }],
+      piles: [], signals: [],
+      assets: [{ id: 'asset-wall', name: 'wall.png', kind: 'image', source: 'file', blobKey: 'file-wall-1', mime: 'image/png', size: 3, tags: [], favorite: false, archived: false, createdAt: now, updatedAt: now }],
+      activity: [], positions: { 'inc-a': { x: 5, y: 10, rotation: 0 } },
+      savedLayouts: [], spatialBundles: [], tombstones: [], selectedIncidentId: 'inc-a',
+    }));
+    localStorage.setItem('xfactor-m6-settings-v1', JSON.stringify({
+      uiScale: 1.14, iconScale: 1.12, spatialFx: 'balanced', reduceMotion: false, commandFab: true,
+      confirmDeletes: true, browserCaptureDepth: 1, browserMaxPages: 12, workbenchView: 'cockpit',
+      accent: 'cyan', customAccent: '#ff007f', wallpaperAssetId: 'asset-wall', wallpaperDim: 0.85, wallpaperBlur: 6, density: 'compact',
+    }));
+    URL.createObjectURL = vi.fn(() => 'blob:wallpaper');
+    URL.revokeObjectURL = vi.fn();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    await vi.waitFor(() => expect(document.querySelector('.xf-wallpaper img')).toBeTruthy());
+    expect(document.documentElement.dataset.xfDensity).toBe('compact');
+    expect(document.documentElement.style.getPropertyValue('--xf-accent')).toBe('#00c2d8');
+  });
+
+  it('Command Deck: task … due friday lands on the focused incident with a due chip', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('combobox', { name: /Command Deck/ });
+    fireEvent.change(input, { target: { value: 'task call supplier due friday' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    // Signal room renders task text in an editable field; the due chip rides beside it.
+    expect(await screen.findByDisplayValue('call supplier')).toBeTruthy();
+    expect(document.querySelector('.xf-due-chip')?.textContent).toMatch(/DUE (TODAY|TOMORROW|FRIDAY|MONDAY|TUESDAY|WEDNESDAY|THURSDAY|SATURDAY|SUNDAY)/);
+    // And it landed on the focused incident (ALPHA ONE owns it in storage).
+    const raw = JSON.parse(localStorage.getItem('xfactor-os-workspace-v2')!);
+    const task = raw.signals.find((s: { text: string }) => s.text === 'call supplier');
+    expect(task?.incidentId).toBe('inc-a');
+    expect(typeof task?.dueAt).toBe('number');
+  });
+
+  it('Command Deck: malformed pile explains itself and stays open', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('combobox', { name: /Command Deck/ });
+    fireEvent.change(input, { target: { value: 'pile ALPHA ONE' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('dialog', { name: 'Command Deck' })).toBeTruthy();
+  });
+
+  it('Command Deck: pile A with B piles fuzzily; recents remember it', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    const input = await screen.findByRole('combobox', { name: /Command Deck/ });
+    fireEvent.change(input, { target: { value: 'pile alpha with beta' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(await screen.findByText('ORGANIZED DISORGANIZATION.')).toBeTruthy();
+    expect(screen.getByText('2 INCIDENTS')).toBeTruthy();
+    // Recents: reopening the palette shows the pile command recently used.
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
+    await screen.findByRole('combobox', { name: /Command Deck/ });
+    expect(screen.getByText('RECENT')).toBeTruthy();
+  });
+
+  it('number keys switch rooms and stay silent while typing', async () => {
+    seedTwoIncidents();
+    render(<ChaosDeck />);
+    await screen.findByRole('button', { name: /ALPHA ONE — open incident dossier/ });
+    fireEvent.keyDown(window, { key: '4' });
+    expect(await screen.findByText('BURY IT WITH COORDINATES.')).toBeTruthy();
+    const vaultSearch = screen.getByPlaceholderText(/SEARCH THE VAULT/);
+    vaultSearch.focus();
+    fireEvent.keyDown(vaultSearch, { key: '1' });
+    expect(screen.getByText('BURY IT WITH COORDINATES.')).toBeTruthy();
   });
 });

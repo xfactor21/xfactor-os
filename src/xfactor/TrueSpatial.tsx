@@ -5,7 +5,7 @@ import { loadM6Settings } from './m6Settings';
 import { offsetKey } from './spatialOffsets';
 import { safeSetItem } from './safeStorage';
 
-export type SpatialRoom = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'fabrix' | 'terminal' | 'studio' | 'files' | 'browser' | 'settings';
+export type SpatialRoom = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'trash' | 'fabrix' | 'terminal' | 'studio' | 'files' | 'browser' | 'settings';
 
 type MaterialName = 'plasma' | 'crystal' | 'metal' | 'wood' | 'stone' | 'cloud';
 

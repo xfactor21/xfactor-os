@@ -2,7 +2,7 @@ import type { WorkspaceState } from './domain';
 import { migrateWorkspacePayload, normalizeWorkspace } from './store';
 import {
   deleteAssetBlobs, getAllAssetBlobs, listAssetBlobKeys, listWorkbenchKeys,
-  getWorkbenchFiles, pruneSnapshots, putAssetBlob, putSnapshot, putWorkbenchFiles,
+  getWorkbenchFiles, putAssetBlob, putWorkbenchFiles,
 } from './assetStore';
 import { collectSpatialOffsets, restoreSpatialOffsets } from './spatialOffsets';
 import { safeSetItem } from './safeStorage';
@@ -258,14 +258,14 @@ export function parseBackup(raw: string): ParseBackupResult {
  * Workbench files, then garbage-collect blobs orphaned by the replaced
  * workspace. Returns the workspace to install.
  */
-export async function applyBackup(backup: FullBackup, current: WorkspaceState): Promise<WorkspaceState> {
-  await putSnapshot('pre-import', JSON.stringify({
-    exportedAt: new Date().toISOString(),
-    product: 'xFactor.OS',
-    reason: 'pre-import snapshot',
-    workspace: normalizeWorkspace(current) ?? current,
-  }));
-  await pruneSnapshots(5);
+export async function applyBackup(backup: FullBackup, current: WorkspaceState, options: { skipSnapshot?: boolean } = {}): Promise<WorkspaceState> {
+  if (!options.skipSnapshot) {
+    // Pre-import safety copy as a Phase 4 restore point: full backup
+    // (Vault blobs included) when it fits the backup cap, workspace
+    // metadata envelope otherwise — never a silent skip.
+    const { createRestorePoint } = await import('./restorePoints');
+    await createRestorePoint(current, 'pre-import', backup.appVersion);
+  }
 
   for (const blob of backup.blobs) {
     await putAssetBlob(blob.key, base64ToBlob(blob.dataBase64, blob.mime));

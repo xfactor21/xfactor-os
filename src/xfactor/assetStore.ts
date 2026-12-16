@@ -147,7 +147,13 @@ export async function putAssetBlob(key: string, blob: Blob): Promise<void> {
 
 export async function getAssetBlob(key: string): Promise<Blob | null> {
   const result = await withDb(db => readRequest(db, BLOBS_STORE, store => store.get(key), 'Asset read failed.'));
-  return result instanceof Blob ? result : null;
+  // instanceof Blob is realm-sensitive (structured clone / other
+  // realms produce a different Blob class); accept Blob-likes.
+  if (result instanceof Blob) return result;
+  if (result && typeof result === 'object' && typeof (result as Blob).arrayBuffer === 'function' && typeof (result as Blob).type === 'string') {
+    return result as Blob;
+  }
+  return null;
 }
 
 export async function deleteAssetBlob(key: string): Promise<void> {
@@ -242,6 +248,40 @@ export async function pruneSnapshots(keep = 5): Promise<void> {
     const store = tx.objectStore(SNAPSHOTS_STORE);
     for (const key of stale) store.delete(key);
   }, 'Snapshot cleanup failed.'));
+}
+
+/* ------------------------------------------------------------------ */
+/* Restore points (Phase 4 — same store, richer access)                */
+/* ------------------------------------------------------------------ */
+
+export async function getSnapshot(key: string): Promise<string | null> {
+  const result = await withDb(db => readRequest(db, SNAPSHOTS_STORE, store => store.get(key), 'Snapshot read failed.'));
+  return typeof result === 'string' ? result : null;
+}
+
+export async function deleteSnapshot(key: string): Promise<void> {
+  await withDb(db => runTransaction(db, SNAPSHOTS_STORE, 'readwrite', tx => {
+    tx.objectStore(SNAPSHOTS_STORE).delete(key);
+  }, 'Snapshot deletion failed.'));
+}
+
+/** Byte size of every stored snapshot payload (UTF-8 length). */
+export async function snapshotSizes(): Promise<Array<{ key: string; bytes: number }>> {
+  return withDb(async db => {
+    const [keys, values] = await Promise.all([
+      readRequest(db, SNAPSHOTS_STORE, store => store.getAllKeys(), 'Snapshot listing failed.'),
+      readRequest(db, SNAPSHOTS_STORE, store => store.getAll(), 'Snapshot read failed.'),
+    ]);
+    const encoder = new TextEncoder();
+    const sizes: Array<{ key: string; bytes: number }> = [];
+    keys.forEach((key, index) => {
+      const value = values[index];
+      if (typeof key === 'string' && key.startsWith(SNAPSHOT_PREFIX)) {
+        sizes.push({ key, bytes: typeof value === 'string' ? encoder.encode(value).length : 0 });
+      }
+    });
+    return sizes;
+  });
 }
 
 /* ------------------------------------------------------------------ */

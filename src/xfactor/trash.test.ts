@@ -203,3 +203,36 @@ describe('activity coalescing (M2)', () => {
     expect(ACTIVITY_CAP).toBeLessThan(5000);
   });
 });
+
+describe('Trash restore integrity with Vault blobs (Phase 4)', () => {
+  it('soft-deleted asset keeps its blob; restore re-links it byte-identically', async () => {
+    const { getAssetBlob, putAssetBlob } = await import('./assetStore');
+    const { ws, asset, a } = fixture();
+    await putAssetBlob('file-1', new Blob(['vault-bytes'], { type: 'image/png' }));
+
+    const deletedAt = Date.now();
+    const trashed = normalizeWorkspace(softDeleteEntity(ws, 'asset', asset.id, deletedAt))!;
+    expect(liveAssets(trashed)).toHaveLength(0);
+    // The blob is NOT released while the asset sits in Trash.
+    const kept = await getAssetBlob('file-1');
+    expect(kept).not.toBeNull();
+    expect(await kept!.text()).toBe('vault-bytes');
+
+    const restored = normalizeWorkspace(restoreEntity(trashed, 'asset', asset.id, deletedAt + 1000))!;
+    const restoredAsset = restored.assets.find(x => x.id === asset.id)!;
+    expect(restoredAsset.blobKey).toBe('file-1');
+    expect(restoredAsset.incidentId).toBe(a.id);
+    const relinked = await getAssetBlob(restoredAsset.blobKey!);
+    expect(await relinked!.text()).toBe('vault-bytes');
+  });
+
+  it('trashedEntities reports days remaining against the 30-day retention', () => {
+    const { ws, a } = fixture();
+    const deletedAt = Date.now();
+    const trashed = softDeleteEntity(ws, 'incident', a.id, deletedAt);
+    const items = trashedEntities(trashed, deletedAt + 10 * DAY);
+    expect(items).toHaveLength(1);
+    expect(items[0].daysRemaining).toBe(20);
+    expect(daysRemainingInTrash(deletedAt, deletedAt + 31 * DAY)).toBe(0);
+  });
+});
