@@ -4,7 +4,29 @@ import { chromium } from 'playwright';
 const base = process.env.XFACTOR_BASE_URL || 'http://127.0.0.1:4173';
 const browser = await chromium.launch({ headless: true });
 const page = await browser.newPage({ viewport: { width: 1440, height: 1000 }, acceptDownloads: true });
+// CI renders WebGL in software; the animated ambient field starves rAF and
+// Playwright's stability checks time out on otherwise-static elements.
+// The app honors prefers-reduced-motion (motion.tsx / AmbientField), so
+// emulate it — behavior under test is unchanged, frames are not starved.
+await page.emulateMedia({ reducedMotion: 'reduce' });
 const failures = [];
+
+// networkidle never settles reliably once the service worker + analytics
+// are active; every check below already waits for its own content.
+const gotoShell = async () => { await page.goto(base, { waitUntil: 'domcontentloaded' }); };
+const reloadShell = async () => { await page.reload({ waitUntil: 'domcontentloaded' }); };
+
+// Software-rendered CI frames can keep Playwright's stability check from
+// ever passing on animated surfaces. Try a normal click briefly, then a
+// forced click (real pointer events at the element center).
+async function stableClick(locator, options = {}) {
+  await locator.waitFor({ state: 'visible' });
+  try {
+    await locator.click({ timeout: 30000, ...options });
+  } catch {
+    await locator.click({ force: true, timeout: 30000, ...options });
+  }
+}
 
 const check = async (label, fn) => {
   try {
@@ -25,12 +47,13 @@ page.on('console', message => { if (message.type() === 'error') consoleErrors.pu
 async function openCommand(text) {
   await page.keyboard.press('Control+K');
   const input = page.getByPlaceholder('TYPE WHAT YOU WANT TO DO...');
+  await input.waitFor({ timeout: 30000 });
   await input.fill(text);
   await input.press('Enter');
 }
 
 await check('clean local-only shell boots', async () => {
-  await page.goto(base, { waitUntil: 'networkidle' });
+  await gotoShell();
   await page.evaluate(async () => {
     localStorage.clear();
     await new Promise(resolve => {
@@ -38,7 +61,7 @@ await check('clean local-only shell boots', async () => {
       req.onsuccess = req.onerror = req.onblocked = () => resolve();
     });
   });
-  await page.reload({ waitUntil: 'networkidle' });
+  await reloadShell();
   await page.getByText('YOUR FLOOR IS EMPTY.').waitFor();
   const account = page.locator('.xf-account-btn');
   await account.waitFor();
@@ -65,7 +88,7 @@ await check('Command Deck creates two named Incidents, separates them, and persi
   });
   if (positions.length !== 2 || !positions[0] || !positions[1]) throw new Error('missing persisted Incident positions');
   if (positions[0].x === positions[1].x && positions[0].y === positions[1].y) throw new Error('new Incidents still occupy the exact same Floor coordinates');
-  await page.reload({ waitUntil: 'networkidle' });
+  await reloadShell();
   await page.getByText('CORE ALPHA', { exact: true }).first().waitFor();
   await page.getByText('CORE BETA', { exact: true }).first().waitFor();
 });
@@ -73,25 +96,25 @@ await check('Command Deck creates two named Incidents, separates them, and persi
 await check('multi-select creates an overlapping-safe Pile and collapse state persists', async () => {
   const alpha = page.locator('.xf-shard').filter({ hasText: 'CORE ALPHA' });
   const beta = page.locator('.xf-shard').filter({ hasText: 'CORE BETA' });
-  await alpha.click();
-  await beta.click({ modifiers: ['Shift'] });
-  await page.getByRole('button', { name: /PILES/i }).first().click();
+  await stableClick(alpha);
+  await stableClick(beta, { modifiers: ['Shift'] });
+  await stableClick(page.getByRole('button', { name: /PILES/i }).first());
   const pileButton = page.getByRole('button', { name: /PILE SELECTED \(2\)/i });
   await pileButton.waitFor();
-  await pileButton.click();
+  await stableClick(pileButton);
   await page.getByText('2 INCIDENTS', { exact: true }).waitFor();
-  await page.getByRole('button', { name: 'COLLAPSE PILE', exact: true }).click();
+  await stableClick(page.getByRole('button', { name: 'COLLAPSE PILE', exact: true }));
   await page.getByRole('button', { name: 'EXPLODE PILE', exact: true }).waitFor();
-  await page.reload({ waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: /PILES/i }).first().click();
+  await reloadShell();
+  await stableClick(page.getByRole('button', { name: /PILES/i }).first());
   await page.getByRole('button', { name: 'EXPLODE PILE', exact: true }).waitFor();
 });
 
 await check('Hotwire Signal can be edited, retyped, routed, completed, and persisted', async () => {
-  await page.getByRole('button', { name: /FLOOR/i }).first().click();
+  await stableClick(page.getByRole('button', { name: /FLOOR/i }).first());
   const hotwire = page.locator('.xf-hotwire input');
   await hotwire.fill('core smoke task');
-  await page.getByRole('button', { name: 'TASK', exact: true }).click();
+  await stableClick(page.getByRole('button', { name: 'TASK', exact: true }));
   await page.keyboard.press('Control+J');
   let row = page.locator('.signal-row-full').filter({ hasText: 'core smoke task' });
   await row.waitFor();
@@ -101,9 +124,9 @@ await check('Hotwire Signal can be edited, retyped, routed, completed, and persi
   const selects = row.locator('select');
   await selects.nth(0).selectOption('note');
   await selects.nth(1).selectOption({ label: 'CORE ALPHA' });
-  await row.locator('button').first().click();
-  await page.reload({ waitUntil: 'networkidle' });
-  await page.getByRole('button', { name: /SIGNAL/i }).first().click();
+  await stableClick(row.locator('button').first());
+  await reloadShell();
+  await stableClick(page.getByRole('button', { name: /SIGNAL/i }).first());
   const persisted = page.locator('.signal-row-full').filter({ hasText: 'core smoke edited' });
   await persisted.waitFor();
   if ((await persisted.locator('select').nth(0).inputValue()) !== 'note') throw new Error('Signal type did not persist');
@@ -114,10 +137,10 @@ await check('Hotwire Signal can be edited, retyped, routed, completed, and persi
 
 let backupText = '';
 await check('workspace backup exports current core relationships', async () => {
-  await page.getByRole('button', { name: /TAPE/i }).first().click();
+  await stableClick(page.getByRole('button', { name: /TAPE/i }).first());
   const [download] = await Promise.all([
     page.waitForEvent('download'),
-    page.getByRole('button', { name: /BACKUP WORKSPACE/i }).click(),
+    stableClick(page.getByRole('button', { name: /BACKUP WORKSPACE/i })),
   ]);
   const path = await download.path();
   if (!path) throw new Error('backup download path unavailable');
@@ -131,7 +154,7 @@ await check('workspace backup exports current core relationships', async () => {
 
 await check('workspace restore replaces damaged local state with normalized backup', async () => {
   await page.evaluate(() => localStorage.setItem('xfactor-os-workspace-v2', '{"schemaVersion":2,"incidents":[],"piles":[],"signals":[],"assets":[],"activity":[],"positions":{},"savedLayouts":[]}'));
-  await page.reload({ waitUntil: 'networkidle' });
+  await reloadShell();
   await page.getByText('YOUR FLOOR IS EMPTY.').waitFor();
   const restoreInput = page.locator('input[type="file"][accept*="application/json"]');
   await restoreInput.setInputFiles({ name: 'core-backup.json', mimeType: 'application/json', buffer: Buffer.from(backupText) });
@@ -144,13 +167,13 @@ await check('workspace restore replaces damaged local state with normalized back
     throw new Error(`restore rejected by app: ${await restoreFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
   }
   if (await preview.isVisible().catch(() => false)) {
-    await page.getByRole('dialog', { name: /Restore backup preview/i }).getByRole('button', { name: 'RESTORE BACKUP' }).click();
+    await stableClick(page.getByRole('dialog', { name: /Restore backup preview/i }).getByRole('button', { name: 'RESTORE BACKUP' }));
   }
   await Promise.race([restored.waitFor(), restoreFailed.waitFor()]);
   if (await restoreFailed.isVisible().catch(() => false)) {
     throw new Error(`restore failed in app: ${await restoreFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
   }
-  await page.getByRole('button', { name: /FLOOR/i }).first().click();
+  await stableClick(page.getByRole('button', { name: /FLOOR/i }).first());
   await page.getByText('CORE ALPHA', { exact: true }).first().waitFor();
   await page.getByText('CORE BETA', { exact: true }).first().waitFor();
 });
@@ -169,7 +192,7 @@ await check('Black Vault binary file survives reload', async () => {
   if (await vaultFailed.isVisible().catch(() => false)) {
     throw new Error(`vault ingest rejected by app: ${await vaultFailed.first().innerText()} | console: ${consoleErrors.slice(-3).join(' ; ')}`);
   }
-  await page.reload({ waitUntil: 'networkidle' });
+  await reloadShell();
   await openCommand('open vault');
   await page.getByText('core-audit-vault.txt').waitFor();
 });
