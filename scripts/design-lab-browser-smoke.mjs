@@ -12,7 +12,7 @@ const studioModes = [
   'screenshotAnnotator', 'gifMaker', 'chartBuilder', 'printLayout', 'modelViewer',
 ];
 
-page.on('pageerror', error => failures.push(`pageerror: ${error.message}`));
+page.on('pageerror', error => { failures.push(`pageerror: ${error.message}`); console.error(`::error::DESIGN-LAB PAGEERROR: ${String(error.message).replace(/\s+/g, ' ').slice(0, 400)}`); });
 
 await page.goto(base, { waitUntil: 'networkidle' });
 await page.getByText('xFACTOR.OS').first().waitFor();
@@ -50,6 +50,7 @@ for (const mode of studioModes) {
   } catch (error) {
     failures.push(`${mode}: ${error?.message || error}`);
     console.error(`FAIL: Design Lab mode mounts: ${mode}`);
+    console.error(`::error::DESIGN-LAB FAIL: ${mode}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`);
     break;
   }
 }
