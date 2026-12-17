@@ -6,6 +6,9 @@ const packageVersion = JSON.parse(readFileSync(new URL('./package.json', import.
 export default defineConfig({
   define: {
     __XFACTOR_VERSION__: JSON.stringify(packageVersion),
+    __XFACTOR_BUILD__: JSON.stringify('dev-test'),
+    __XFACTOR_COMMIT__: JSON.stringify('testsha'),
+    __XFACTOR_BUILD_DATE__: JSON.stringify('2026-12-16'),
   },
   test: {
     environment: 'node',

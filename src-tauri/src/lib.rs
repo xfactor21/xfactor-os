@@ -2,6 +2,7 @@ mod git;
 mod browser;
 mod native_browser;
 mod fabrix;
+mod window_state;
 
 use tauri::Manager;
 
@@ -102,11 +103,32 @@ pub fn run() {
           .build(app)?;
 
         if let Some(main) = app.get_webview_window("main") {
+          // P9: restore the saved size/position before first show.
+          window_state::restore(app.handle(), &main);
           let main_handle = main.clone();
+          let app_handle = app.handle().clone();
+          let last_saved = std::sync::Mutex::new(window_state::load(&app_handle));
           main.on_window_event(move |event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-              api.prevent_close();
-              let _ = main_handle.hide();
+            match event {
+              WindowEvent::CloseRequested { api, .. } => {
+                if let Some(state) = window_state::capture(&main_handle) {
+                  window_state::save(&app_handle, &state);
+                }
+                api.prevent_close();
+                let _ = main_handle.hide();
+              }
+              // Persist geometry as it changes so a crash or kill still
+              // restores the last layout. Identical snapshots are skipped.
+              WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
+                if let Some(state) = window_state::capture(&main_handle) {
+                  let mut last = last_saved.lock().unwrap();
+                  if *last != Some(state) {
+                    window_state::save(&app_handle, &state);
+                    *last = Some(state);
+                  }
+                }
+              }
+              _ => {}
             }
           });
         }

@@ -112,7 +112,7 @@
 
 ::selection{background:rgba(255,42,161,.38);color:white}
 
-.xf-shard[data-incident-interactive='true']::before{
+.xf-shard::before{
   content:'CLICK TO OPEN DOSSIER';
   position:absolute;
   right:10px;
@@ -125,8 +125,8 @@
   transition:opacity .16s ease,transform .16s ease;
   pointer-events:none;
 }
-.xf-shard[data-incident-interactive='true']:hover::before,.xf-shard[data-incident-interactive='true']:focus-visible::before{opacity:1;transform:none}
-.xf-shard[data-incident-interactive='true']:focus-visible{outline:1px solid var(--xf-cyan);outline-offset:3px}
+.xf-shard:hover::before,.xf-shard:focus-visible::before{opacity:1;transform:none}
+.xf-shard:focus-visible{outline:1px solid var(--xf-cyan);outline-offset:3px}
 .incident-focus-pulse{
   animation:incidentFocusPulse 1.35s ease;
   border-color:var(--xf-cyan) !important;

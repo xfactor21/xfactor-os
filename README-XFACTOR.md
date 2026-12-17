@@ -1,4 +1,4 @@
-> **Current engineering milestone:** xFactor.OS **0.8.2** — Controlled Chaos core + startup/spatial desktop quality candidate.
+> **Current engineering milestone:** xFactor.OS **0.9.0** — Controlled Chaos core + data-safety/completion/premium ship build.
 
 # xFactor.OS — Controlled Chaos System
 
@@ -6,7 +6,7 @@
 
 xFactor.OS is the deliberately physical, damaged, loud counterpart to xOS. It reuses proven engines where that saves real work, but it does not inherit xOS's galaxy/brain visual language.
 
-## 0.8.2 test-candidate product surfaces
+## 0.9.0 product surfaces
 
 - **The Floor** — spatial draggable Incident workspace with Riot/Stack and Saved Damage layouts.
 - **Incidents + Blackbox** — editable project workbench with status, priority, heat, description, next move, tags, tasks, relations and Tape.
@@ -26,7 +26,7 @@ xFactor.OS is the deliberately physical, damaged, loud counterpart to xOS. It re
 
 ## Truthful completeness
 
-Read `BUILD-MATRIX.md`. It explicitly distinguishes **BUILT** from **BUILT / VERIFICATION GATE** and lists what is deliberately not claimed. The 0.8.2 source scope preserves the verified 0.7 core and adds the fabriX adapter/surfaces. Browser/runtime and Windows packaging gates must be green on the exact 0.8.2 head. The previously shipped native integration is owner-confirmed end-to-end on Windows with the RC6-era Protocol 1.2 pairing: registration, suite-product launch, project publishing, artifact handoff, and reciprocal Hub → xFactor.OS launch all worked. This candidate does not change that client contract. Public distribution still requires live credential-backed cloud acceptance if cloud sync is enabled, Windows signing, and real-machine installer acceptance.
+Read `BUILD-MATRIX.md`. It explicitly distinguishes **BUILT** from **BUILT / VERIFICATION GATE** and lists what is deliberately not claimed. The 0.9.0 source scope preserves the verified core and fabriX adapter/surfaces, and adds the Phase 1–5 data-safety, completion, UX, premium, and ship-prep work. Browser/runtime and Windows packaging gates must be green on the exact 0.9.0 head. The previously shipped native integration is owner-confirmed end-to-end on Windows with the RC6-era Protocol 1.2 pairing: registration, suite-product launch, project publishing, artifact handoff, and reciprocal Hub → xFactor.OS launch all worked. This candidate does not change that client contract. Public distribution still requires live credential-backed cloud acceptance if cloud sync is enabled, Windows signing, and real-machine installer acceptance.
 
 
 ## 0.8.2 quality delta

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { readFileSync } from 'node:fs';
 import { isEditableTarget, moveActiveIndex, nextTrapIndex, shortcutAllowed, type ClosestCapable } from './a11y';
 import { topmostLayer, NO_LAYERS } from './layers';
 
@@ -103,5 +104,18 @@ describe('topmostLayer (Escape closes one layer only)', () => {
   it('context menu and tutorial sit above dialogs', () => {
     expect(topmostLayer({ ...NO_LAYERS, cardContextMenu: true, help: true })).toBe('card-context-menu');
     expect(topmostLayer({ ...NO_LAYERS, tutorial: true, palette: true })).toBe('tutorial');
+  });
+});
+
+describe('visible keyboard focus (M9, final-audit fix)', () => {
+  it('global CSS restores a :focus-visible outline the button reset removed', () => {
+    const indexCss = readFileSync(new URL('../index.css', import.meta.url), 'utf8');
+    expect(indexCss).toMatch(/:focus-visible\s*\{[^}]*outline:/);
+  });
+
+  it('card focus outline selector matches real cards (no dead attribute gate)', () => {
+    const brandCss = readFileSync(new URL('./brand-refresh.css', import.meta.url), 'utf8');
+    expect(brandCss).toContain('.xf-shard:focus-visible');
+    expect(brandCss).not.toContain('data-incident-interactive');
   });
 });

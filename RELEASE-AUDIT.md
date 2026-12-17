@@ -1,14 +1,14 @@
-> **Current engineering milestone:** xFactor.OS **0.8.2** — native fabriX Suite integration on the verified 0.7 core.
+> **Current engineering milestone:** xFactor.OS **0.9.0** — data-safety + completion + premium ship build on the verified core.
 
-# xFactor.OS Release Audit — 0.8.2
+# xFactor.OS Release Audit — 0.9.0
 
 ## Current verdict
 
-**0.8.2 TEST CANDIDATE — ENGINEERING VERIFICATION REQUIRED BEFORE MERGE.**
+**0.9.0 SHIP BUILD — LOCAL GATE GREEN; PRODUCTION DEPLOY + LIVE SMOKE PENDING MERGE.**
 
-The 0.8.2 line is the verified 0.7 controlled-chaos core plus the native fabriX integration layer. Exact-head gates cover dependency/release/security checks, production build, real Chromium product/runtime acceptance, Design Lab regression, cloud contracts, Tauri permissions/security, native adapter unit tests, and Windows packaging.
+The 0.9.0 line is the verified controlled-chaos core plus the native fabriX integration layer and the five-phase ship program: sync-overwrite fix (conditional push, conflict prompt, per-entity merge), corrupt-workspace quarantine/recovery, full-fidelity backups with import preview, soft-delete Trash + undo, restore points, computed Signal metrics, dialog/keyboard correctness, windowed mode, Command Deck 2.0, theming, build identity (`v0.9.0 · Build N`), What's New, dead-tree removal, full TypeScript strict, mutation-checked behavioral tests, and a CI performance budget. Exact local-gate counts and performance numbers are recorded in the Dec 15, 2026 ship report (Phase 5 section).
 
-Production Vercel is currently deployed from the latest verified `main` line. This does **not** mean signed public Windows distribution is complete.
+Production deploys from the exact merged `main` SHA at ship time; the live smoke (both domains, COOP/COEP, service worker, analytics synthetic row, backup round-trip) gates the Notion release-truth update. This does **not** mean signed public Windows distribution is complete; real-Windows acceptance is waived for the web ship with `WINDOWS-ACCEPTANCE.md` ready for an optional pass.
 
 ## Verified product scope
 

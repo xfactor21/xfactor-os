@@ -22,11 +22,21 @@ export function useFocusTrap(
     invokerRef.current = (document.activeElement as HTMLElement | null) ?? null;
     const container = containerRef.current;
     if (container) {
-      const initial = options.initialFocusSelector
+      // A selector that matches nothing (e.g. the account panel's email
+      // input in local-only builds) must fall back to the first
+      // focusable element, or focus never enters the dialog.
+      const pickInitial = () => (options.initialFocusSelector
         ? container.querySelector<HTMLElement>(options.initialFocusSelector)
-        : focusableElements(container)[0];
-      // Defer one frame so the dialog is painted before focus lands.
-      const raf = requestAnimationFrame(() => initial?.focus());
+        : null) ?? focusableElements(container)[0];
+      const initial = pickInitial();
+      // Focus immediately (the dialog is mounted), then re-assert on the
+      // next frame for paint timing. rAF alone is not reliable: it is
+      // suspended in headless/background contexts, which would leave
+      // keyboard focus outside the modal (final-audit fix).
+      initial?.focus();
+      const raf = requestAnimationFrame(() => {
+        if (!container.contains(document.activeElement)) pickInitial()?.focus();
+      });
       const onKeyDown = (event: KeyboardEvent) => {
         if (event.key !== 'Tab') return;
         trapTabKey(container, event);

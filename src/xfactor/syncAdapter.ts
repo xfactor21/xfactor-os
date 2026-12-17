@@ -31,14 +31,6 @@ export interface WorkspaceSyncAdapter {
   push(state: WorkspaceState, expectedServerUpdatedAt: string | null): Promise<PushResult>;
 }
 
-export class LocalOnlySyncAdapter implements WorkspaceSyncAdapter {
-  async pull(): Promise<PullResult> { return { workspace: null, serverUpdatedAt: null }; }
-  async push(_state: WorkspaceState, _expectedServerUpdatedAt: string | null): Promise<PushResult> {
-    /* localStorage remains authoritative */
-    return { status: 'pushed', serverUpdatedAt: null };
-  }
-}
-
 /** Minimal structural slice of the Supabase query builder this adapter uses. */
 export interface SyncQueryBuilder {
   select(columns: string): SyncQueryBuilder;
@@ -137,4 +129,21 @@ export class SupabaseWorkspaceSyncAdapter implements WorkspaceSyncAdapter {
     const updatedAt = data?.[0]?.updated_at;
     return { status: 'pushed', serverUpdatedAt: typeof updatedAt === 'string' ? updatedAt : row.updated_at };
   }
+}
+
+/**
+ * Caller-side push gate (B4). Pushes are enabled ONLY after a successful
+ * pull — a failed pull must leave the gate closed so local edits can
+ * never overwrite unseen remote work (the original bug set the flag in
+ * `.finally()`). Kept as pure predicates so the gate is unit-tested
+ * independently of the component wiring.
+ */
+export type PullOutcome = 'success' | 'failure';
+
+export function syncReadyAfterPull(outcome: PullOutcome): boolean {
+  return outcome === 'success';
+}
+
+export function canPushWorkspace(input: { signedIn: boolean; syncReady: boolean; conflictPending: boolean }): boolean {
+  return input.signedIn && input.syncReady && !input.conflictPending;
 }

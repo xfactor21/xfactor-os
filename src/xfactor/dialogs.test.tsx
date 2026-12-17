@@ -77,6 +77,40 @@ describe('Dialog focus trap + return (M9)', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(document.activeElement).toBe(invoker);
   });
+
+  it('initial focus falls back when the selector matches nothing (final-audit fix)', async () => {
+    function SelectorHarness() {
+      const [open, setOpen] = useState(false);
+      return (
+        <div>
+          <button onClick={() => setOpen(true)}>OPEN SELECTOR DIALOG</button>
+          {open && (
+            <Dialog label="Selector dialog" onBackdropMouseDown={() => setOpen(false)} initialFocusSelector="input[type='email']">
+              <button>ONLY BUTTON</button>
+            </Dialog>
+          )}
+        </div>
+      );
+    }
+    render(<SelectorHarness />);
+    fireEvent.click(screen.getByText('OPEN SELECTOR DIALOG'));
+    const only = await screen.findByText('ONLY BUTTON');
+    await vi.waitFor(() => expect(document.activeElement).toBe(only));
+  });
+
+  it('initial focus lands even when rAF never fires (final-audit fix)', async () => {
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(() => 0);
+    try {
+      render(<Harness />);
+      const invoker = screen.getByText('OPEN DIALOG');
+      invoker.focus();
+      fireEvent.click(invoker);
+      const first = await screen.findByText('FIRST');
+      expect(document.activeElement).toBe(first);
+    } finally {
+      rafSpy.mockRestore();
+    }
+  });
 });
 
 describe('TutorialOverlay (M8/P6)', () => {
@@ -182,5 +216,12 @@ describe('Motion primitives render honestly', () => {
     expect(statuses[0].className).toContain('is-receded');
     expect(statuses[0].getAttribute('aria-live')).toBe('polite');
     expect(screen.getByText('UNDO')).toBeTruthy();
+  });
+
+  it('toast live region stays mounted while empty (final-audit fix)', () => {
+    const { container } = render(<ToastStack toasts={[]} onDismiss={() => undefined} />);
+    const stack = container.querySelector('.xf-toast-stack');
+    expect(stack).toBeTruthy();
+    expect(stack?.getAttribute('aria-live')).toBe('polite');
   });
 });

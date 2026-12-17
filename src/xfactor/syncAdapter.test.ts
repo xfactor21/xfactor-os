@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { canPushWorkspace, syncReadyAfterPull } from './syncAdapter';
 import type { WorkspaceState } from './domain';
 import { freshWorkspace, newIncident } from './store';
 import { SupabaseWorkspaceSyncAdapter, type SyncClientLike, type SyncQueryBuilder } from './syncAdapter';
@@ -154,5 +155,20 @@ describe('two-client acceptance scenario (B4)', () => {
     expect(mergedPush.status).toBe('pushed');
     const final = await clientB.pull();
     expect(final.workspace?.incidents.map(i => i.name).sort()).toEqual(['A OFFLINE WORK', 'B NEWER WORK']);
+  });
+});
+
+
+describe('caller push gate (B4 .finally() regression)', () => {
+  it('a failed pull never enables pushes', () => {
+    expect(syncReadyAfterPull('failure')).toBe(false);
+    expect(syncReadyAfterPull('success')).toBe(true);
+  });
+
+  it('push requires sign-in, a successful pull, and no pending conflict', () => {
+    expect(canPushWorkspace({ signedIn: true, syncReady: true, conflictPending: false })).toBe(true);
+    expect(canPushWorkspace({ signedIn: true, syncReady: false, conflictPending: false })).toBe(false);
+    expect(canPushWorkspace({ signedIn: false, syncReady: true, conflictPending: false })).toBe(false);
+    expect(canPushWorkspace({ signedIn: true, syncReady: true, conflictPending: true })).toBe(false);
   });
 });
