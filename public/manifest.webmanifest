@@ -1,6 +1,6 @@
 {
   "id": "/",
-  "name": "xFactor.OS — Controlled Chaos",
+  "name": "xFactor.OS \u2014 Controlled Chaos",
   "short_name": "xFactor.OS",
   "description": "A spatial operating environment for builders, creators, and operators who work best in controlled chaos.",
   "start_url": "/?source=pwa",
@@ -56,6 +56,35 @@
       "sizes": "512x512",
       "type": "image/svg+xml",
       "purpose": "maskable"
+    }
+  ],
+  "share_target": {
+    "action": "/",
+    "method": "GET",
+    "enctype": "application/x-www-form-urlencoded",
+    "params": {
+      "title": "share-title",
+      "text": "share-text",
+      "url": "share-url"
+    }
+  },
+  "file_handlers": [
+    {
+      "action": "/",
+      "accept": {
+        "application/json": [
+          ".json",
+          ".xfactor-backup.json"
+        ]
+      },
+      "icons": [
+        {
+          "src": "/pwa-icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ],
+      "launch_type": "single-client"
     }
   ]
 }

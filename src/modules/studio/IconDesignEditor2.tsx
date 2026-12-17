@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ChangeEvent, PointerEvent as RPointerEvent } from 'react';
 import Icon from '../../design-system/icons/Icon';
+import { safeSetItem } from '../../xfactor/safeStorage';
 
 type Tool = 'paint' | 'erase' | 'fill' | 'picker';
 type Cell = string | null;
@@ -135,7 +136,7 @@ export default function IconDesignEditor2({ boardId, onExit }: { boardId: string
   const active = doc.icons.find((item) => item.id === activeId) ?? doc.icons[0];
 
   useEffect(() => {
-    localStorage.setItem(storageKey(boardId), JSON.stringify(doc));
+    safeSetItem(storageKey(boardId), JSON.stringify(doc));
   }, [doc, boardId]);
 
   useEffect(() => {

@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
-import { FileCode2, FileText, Folder, FolderOpen, Image, Music, RefreshCw, Search, Video } from 'lucide-react';
+import { Download, FileCode2, FileText, Folder, FolderOpen, Image, MonitorDown, Music, RefreshCw, Search, Video } from 'lucide-react';
 import { isTauri } from '../lib/platform';
+import { safeSetItem } from './safeStorage';
 import { fabrixCapabilityForPath, fabrixLaunchHub, fabrixPublishArtifact } from './fabrixClient';
 import { chooseProjectFolder, flattenProjectFiles, isLikelyTextProjectFile, readProjectTextFile, scanProjectFolder, type ProjectEntry, type ProjectScanResult } from '../lib/projectFolder';
 
@@ -15,7 +16,7 @@ function recentRoots(): string[] {
 
 function saveRecent(path: string) {
   const next = [path, ...recentRoots().filter(item => item !== path)].slice(0,8);
-  localStorage.setItem(RECENT_KEY, JSON.stringify(next));
+  safeSetItem(RECENT_KEY, JSON.stringify(next));
 }
 
 function kind(path: string) {
@@ -33,6 +34,7 @@ function iconFor(path: string) {
 }
 
 export default function FileExplorerRoom() {
+  const desktop = isTauri();
   const [root, setRoot] = useState('');
   const [scan, setScan] = useState<ProjectScanResult>();
   const [query, setQuery] = useState('');
@@ -58,6 +60,30 @@ export default function FileExplorerRoom() {
     if (!isTauri()) { setError('THE EXPERIMENTAL FILE EXPLORER USES THE DESKTOP APP APPROVED FOLDER SCOPE.'); return; }
     try { const path = await chooseProjectFolder(); if (path) await load(path); }
     catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+  }
+
+  // Web capability card (M14): the web build cannot read local folders,
+  // so it says what the desktop build unlocks and where to get it
+  // instead of presenting an error-first dead end. No destructive or
+  // file affordances render here; the honest Tauri-scope error above
+  // remains for real desktop failures.
+  if (!desktop) {
+    return <section className="xf-page m6-files-room">
+      <div className="xf-section-head"><div><span className="kicker">FILES // DESKTOP</span><h1>SHATTER EXPLORER LIVES ON THE DESKTOP.</h1><p>The web build cannot read your local folders — browsers do not grant that access. The Windows desktop build of xFactor.OS unlocks the full Shatter Explorer.</p></div></div>
+      <div className="m6-files-capability">
+        <img className="xf-brand-art" src="/xfactor-mask.jpeg" alt="xFactor mask — pink-and-black hooded figure with X eyes and a stitched mouth"/>
+        <div className="m6-setting-title"><MonitorDown/><div><b>WHAT THE DESKTOP BUILD UNLOCKS</b><span>Native, local-only, and scoped to folders you approve.</span></div></div>
+        <ul>
+          <li><b>Approved-folder project maps</b> — pick one local root and explore it as fragments, never the whole disk.</li>
+          <li><b>Fragment inspector</b> — peek inside text and code files without leaving the map.</li>
+          <li><b>fabriX publishing</b> — send a fragment or project artifact to the fabriX Suite from the inspector.</li>
+          <li><b>Desktop shell</b> — tray presence, quick capture, and the native Browser webview for sites that block web embeds.</li>
+        </ul>
+        <p>Your Floor, Vault, Signal, and Workbench work fully here on the web. Files you import into the Vault stay available in this browser.</p>
+        <a className="xf-big-action" href="https://planet-x.co" target="_blank" rel="noopener noreferrer"><Download size={15}/> GET THE WINDOWS DESKTOP BUILD VIA PLANET X</a>
+        <small>The Windows build is distributed through Planet X — planet-x.co carries the current desktop release.</small>
+      </div>
+    </section>;
   }
 
   async function open(entry: ProjectEntry) {

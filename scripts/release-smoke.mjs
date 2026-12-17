@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+// Surface failures as GitHub annotations so CI failures are diagnosable without log access.
+process.on('uncaughtException', e => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${e.message}`); console.error(e); process.exit(1); });
+
 
 let passed = 0;
 function assert(name, condition) {
@@ -87,7 +90,7 @@ assert('main product exposes Tape view', deck.includes("view==='tape'"));
 assert('main product exposes account/cloud panel', deck.includes('AccountPanel'));
 assert('Black Vault exposes real file ingestion', deck.includes('putAssetBlob'));
 assert('Blackbox exposes related incidents', deck.includes('RELATED DAMAGE'));
-assert('Command Deck groups operational commands', deck.includes("const commandGroups = ['PLAN','ORGANIZE','DEV TOOLS','SPATIAL','SYSTEM','DATA']") && deck.includes('Save current layout'));
+assert('Command Deck groups operational commands', deck.includes("['PLAN','ORGANIZE','DEV TOOLS','SPATIAL','WINDOWS','SYSTEM','DATA']") && deck.includes("'RECENT'") && deck.includes("'FREQUENT'") && deck.includes('Save current layout'));
 assert('Vault exposes first-class content categories', deck.includes('vault-categories') && deck.includes('CODE + COMPONENTS') && deck.includes('BROWSER') && deck.includes('LOCAL FILES'));
 const boards = fs.readFileSync('src/modules/studio/boards.ts','utf8');
 assert('Design Lab metadata uses xFactor storage key', boards.includes('xfactor-studio-boards-v1'));

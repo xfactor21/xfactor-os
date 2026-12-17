@@ -1,9 +1,53 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
-import { readFileSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync } from 'node:fs'
+import { execSync } from 'node:child_process'
 
 const packageVersion = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')).version as string
+
+/**
+ * Build identity (Phase 5, P1). The Build number is the GitHub Actions
+ * run number of the workflow producing the artifact (monotonic, never
+ * reused — the same sequence behind "Windows Build #170"). Local builds
+ * show `dev-<shortSHA>`. `scripts/sync-version.mjs` writes the same
+ * {version, build, commit, date} stamp to src/xfactor/buildStamp.json;
+ * when present and current it wins, otherwise identity is computed here
+ * so a bare `vite build` is always correctly stamped.
+ */
+function gitShortSha(): string {
+  try {
+    return execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim() || 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
+interface BuildStamp { version: string; build: string; commit: string; date: string }
+
+function computeBuildStamp(): BuildStamp {
+  const commit = process.env.GITHUB_SHA?.slice(0, 7) || gitShortSha()
+  const runNumber = process.env.XFACTOR_BUILD || process.env.GITHUB_RUN_NUMBER
+  return {
+    version: packageVersion,
+    build: runNumber ? String(runNumber) : `dev-${commit}`,
+    commit,
+    date: new Date().toISOString().slice(0, 10),
+  }
+}
+
+function loadBuildStamp(): BuildStamp {
+  const stampPath = resolve(__dirname, 'src/xfactor/buildStamp.json')
+  if (existsSync(stampPath)) {
+    try {
+      const stamp = JSON.parse(readFileSync(stampPath, 'utf8')) as BuildStamp
+      if (stamp.version === packageVersion && stamp.build && stamp.commit) return stamp
+    } catch { /* fall through to computed identity */ }
+  }
+  return computeBuildStamp()
+}
+
+const buildStamp = loadBuildStamp()
 
 const isolationHeaders = {
   'Cross-Origin-Embedder-Policy': 'require-corp',
@@ -13,14 +57,31 @@ const isolationHeaders = {
 // https://vite.dev/config/
 export default defineConfig({
   define: {
-    __XFACTOR_VERSION__: JSON.stringify(packageVersion),
+    __XFACTOR_VERSION__: JSON.stringify(buildStamp.version),
+    __XFACTOR_BUILD__: JSON.stringify(buildStamp.build),
+    __XFACTOR_COMMIT__: JSON.stringify(buildStamp.commit),
+    __XFACTOR_BUILD_DATE__: JSON.stringify(buildStamp.date),
   },
   plugins: [
     react(),
     {
       name: 'xfactor-version-stamp',
       transformIndexHtml(html) {
-        return html.replaceAll('__XFACTOR_VERSION__', packageVersion)
+        return html
+          .replaceAll('__XFACTOR_VERSION__', buildStamp.version)
+          .replaceAll('__XFACTOR_BUILD__', buildStamp.build)
+      },
+    },
+    {
+      // M5: service-worker cache names derive from the app version.
+      // public/sw.js carries the __XFACTOR_VERSION__ placeholder; stamp
+      // the emitted copy so each release gets fresh, versioned caches.
+      name: 'xfactor-sw-version-stamp',
+      closeBundle() {
+        const swPath = resolve(__dirname, 'dist/sw.js')
+        if (!existsSync(swPath)) return
+        const stamped = readFileSync(swPath, 'utf8').replaceAll('__XFACTOR_VERSION__', packageVersion)
+        writeFileSync(swPath, stamped)
       },
     },
   ],

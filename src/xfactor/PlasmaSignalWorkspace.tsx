@@ -2,9 +2,15 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointer
 import { Check, Pin, RotateCcw, Search, Sparkles, Trash2 } from 'lucide-react';
 import { Plasma, PlasmaProvider, type Offset } from '@cruxgarden/plasma-ui';
 import type { Incident, Signal, SignalType } from './domain';
+import { useCommittedField } from './commitField';
 import type { MatterMaterial, MatterSlot, PlasmaController, PlasmaLook, PlasmaPolicy } from './plasmaMode';
 import { beginMomentum, joinedAny, momentumTarget, sampleMomentum, type PointerMomentum } from './spatialPhysics';
 import { loadM6Settings } from './m6Settings';
+import type { SignalMetrics } from './signalMetrics';
+import type { SignalDigest } from './signalDigest';
+import { dueLabel } from './commandGrammar';
+import SignalMetricsPanel from './SignalMetricsPanel';
+import { MotionSlider } from './motion';
 import './plasmaMode.css';
 
 interface PlasmaSignalWorkspaceProps {
@@ -16,6 +22,9 @@ interface PlasmaSignalWorkspaceProps {
   onUpdate: (id: string, changes: Partial<Signal>) => void;
   onDelete: (signal: Signal) => void;
   plasma: PlasmaController;
+  metrics?: SignalMetrics;
+  digest?: SignalDigest;
+  onOpenIncident?: (incidentId: string) => void;
   onBundle?: (firstId: string, secondId: string) => void;
 }
 
@@ -57,7 +66,37 @@ const typeTint: Record<PlasmaLook, Record<SignalType, string>> = {
   'neon-x': { task: '#ff2aa3', note: '#20d9ff', spark: '#9b5cff', link: '#ff55d8' },
   'pink-riot': { task: '#ff238d', note: '#ff68c3', spark: '#d946ef', link: '#ff91d2' },
   afterglow: { task: '#8b5cf6', note: '#22d3ee', spark: '#c026d3', link: '#38bdf8' },
+  ultraviolet: { task: '#7c3aed', note: '#a855f7', spark: '#6366f1', link: '#d946ef' },
+  'acid-rain': { task: '#a3e635', note: '#22d3ee', spark: '#facc15', link: '#4ade80' },
+  'mono-x': { task: '#f6f1f4', note: '#a8a0a8', spark: '#d8d0d8', link: '#8d858d' },
 };
+
+const LOOK_MOOD: Record<PlasmaLook, 'aurora' | 'ember' | 'tidal'> = {
+  'neon-x': 'aurora',
+  'pink-riot': 'ember',
+  afterglow: 'tidal',
+  ultraviolet: 'tidal',
+  'acid-rain': 'aurora',
+  'mono-x': 'aurora',
+};
+
+const LOOK_TINT: Record<PlasmaLook, string> = {
+  'neon-x': '#ff2aa3',
+  'pink-riot': '#ff2aa3',
+  afterglow: '#8b5cf6',
+  ultraviolet: '#7c3aed',
+  'acid-rain': '#a3e635',
+  'mono-x': '#d8d0d8',
+};
+
+const LOOK_BUTTONS: Array<{ look: PlasmaLook; label: string }> = [
+  { look: 'neon-x', label: 'NEON X' },
+  { look: 'pink-riot', label: 'PINK RIOT' },
+  { look: 'afterglow', label: 'AFTERGLOW' },
+  { look: 'ultraviolet', label: 'ULTRAVIOLET' },
+  { look: 'acid-rain', label: 'ACID RAIN' },
+  { look: 'mono-x', label: 'MONO X' },
+];
 
 function relative(ts: number): string {
   const sec = Math.max(1, Math.floor((Date.now() - ts) / 1000));
@@ -96,6 +135,12 @@ function signalMaterial(signal: Signal, plasma: PlasmaController): MatterMateria
   return plasma.matterMap[signal.type];
 }
 
+
+function SignalTextField({signal,onUpdate,plasma}:{signal:Signal;onUpdate:(id:string,changes:Partial<Signal>)=>void;plasma?:boolean}) {
+  const field = useCommittedField(signal.id, signal.text, value => onUpdate(signal.id, { text: value }));
+  return <textarea {...(plasma ? { 'data-plasma-nodrag': true } : {})} value={field.value} onChange={event => field.setValue(event.target.value)} onBlur={field.commitNow}/>;
+}
+
 function NormalSignalList({
   signals,
   incidents,
@@ -111,8 +156,8 @@ function NormalSignalList({
   return <div className="signal-full">{signals.map(signal => <article className={`signal-row signal-row-full ${signal.done ? 'done' : ''}`} key={signal.id}>
     <button onClick={() => onUpdate(signal.id, { done: !signal.done })}>{signal.done ? <Check size={14}/> : <span className={`sig-dot ${signal.type}`}/>}</button>
     <div className="signal-body">
-      <small>{signal.type.toUpperCase()} · {relative(signal.createdAt)} AGO</small>
-      <textarea value={signal.text} onChange={event => onUpdate(signal.id, { text: event.target.value })}/>
+      <small>{signal.type.toUpperCase()} · {relative(signal.createdAt)} AGO{signal.dueAt ? <> · <span className={`xf-due-chip ${!signal.done && signal.dueAt < Date.now() ? 'overdue' : ''}`}>DUE {dueLabel(signal.dueAt)}</span></> : null}</small>
+      <SignalTextField signal={signal} onUpdate={onUpdate}/>
       <div className="signal-routing">
         <select value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}>
           <option value="spark">SPARK</option><option value="task">TASK</option><option value="note">NOTE</option><option value="link">LINK</option>
@@ -142,7 +187,7 @@ function SignalSurfaceContent({
 }) {
   return <div className={`xf-plasma-note-inner ${material ? `matter-inner material-${material}` : ''}`}>
     <div className="xf-plasma-note-head"><span>{signal.type.toUpperCase()} · {relative(signal.createdAt)} AGO{material ? ` · ${material.toUpperCase()}` : ''}</span><button data-plasma-nodrag className={signal.pinned ? 'active' : ''} onClick={() => onUpdate(signal.id, { pinned: !signal.pinned })}><Pin size={12}/></button></div>
-    <textarea data-plasma-nodrag value={signal.text} onChange={event => onUpdate(signal.id, { text: event.target.value })}/>
+    <SignalTextField signal={signal} onUpdate={onUpdate} plasma/>
     <div className="xf-plasma-note-route" data-plasma-nodrag>
       <select value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}><option value="spark">SPARK</option><option value="task">TASK</option><option value="note">NOTE</option><option value="link">LINK</option></select>
       <select value={signal.incidentId ?? ''} onChange={event => onUpdate(signal.id, { incidentId: event.target.value || undefined })}><option value="">UNROUTED</option>{incidents.map(incident => <option key={incident.id} value={incident.id}>{incident.name}</option>)}</select>
@@ -194,9 +239,9 @@ function LiquidBoard({
   };
 
   return <PlasmaProvider
-    mood={plasma.look === 'afterglow' ? 'tidal' : plasma.look === 'pink-riot' ? 'ember' : 'aurora'}
+    mood={LOOK_MOOD[plasma.look]}
     theme="dark"
-    tint={plasma.look === 'afterglow' ? '#8b5cf6' : '#ff2aa3'}
+    tint={LOOK_TINT[plasma.look]}
     background="#07020a"
     opacity={0.84}
     frost={Math.max(0.01, plasma.frost * 0.09)}
@@ -332,10 +377,10 @@ function MatterBoard({
       const physics = MATERIAL_PHYSICS[material];
       return <PlasmaProvider
         key={material}
-        mood={plasma.look === 'afterglow' ? 'tidal' : plasma.look === 'pink-riot' ? 'ember' : 'aurora'}
+        mood={LOOK_MOOD[plasma.look]}
         theme="dark"
         material={material}
-        tint={plasma.look === 'afterglow' ? '#8b5cf6' : '#ff2aa3'}
+        tint={LOOK_TINT[plasma.look]}
         background="#06070a"
         opacity={material === 'crystal' ? 0.66 : material === 'cloud' ? 0.62 : 0.9}
         frost={material === 'plasma' || material === 'crystal' ? Math.min(0.26, plasma.frost * 0.3) : 0}
@@ -409,6 +454,9 @@ export default function PlasmaSignalWorkspace({
   onUpdate,
   onDelete,
   plasma,
+  metrics,
+  digest,
+  onOpenIncident,
   onBundle,
 }: PlasmaSignalWorkspaceProps) {
   const stage = useRef<HTMLDivElement>(null);
@@ -468,6 +516,8 @@ export default function PlasmaSignalWorkspace({
       <div className="plasma-page-state" aria-label="Spatial mode status"><small>GLOBAL DISPLAY //</small><b>{status}</b><span>Use the NORMAL / PLASMA / MATTER control in the top bar from any room.</span></div>
     </div>
 
+    {metrics && <SignalMetricsPanel metrics={metrics} digest={digest} onOpenIncident={id => onOpenIncident?.(id)}/>}
+
     <div className="signal-toolbar plasma-toolbar">
       <Search size={14}/><input value={query} placeholder="FILTER THE LEAK..." onChange={event => onQueryChange(event.target.value)}/><span>{signals.length} TOTAL</span>
       {plasma.active && <><button className={scope === 'incident' ? 'active' : ''} disabled={!selectedIncidentId} onClick={() => setScope('incident')}>CURRENT INCIDENT</button><button className={scope === 'all' ? 'active' : ''} onClick={() => setScope('all')}>ALL SIGNALS</button></>}
@@ -476,10 +526,10 @@ export default function PlasmaSignalWorkspace({
     {plasma.mode === 'normal' ? <NormalSignalList signals={filtered} incidents={incidents} onUpdate={onUpdate} onDelete={onDelete}/> : <>
       <div className={`plasma-controls ${plasma.mode === 'matter' ? 'matter-controls' : ''}`}>
         <div className="plasma-control-group"><span>KEEP IT ON //</span>{(['session', '30m', 'remember'] as PlasmaPolicy[]).map(policy => <button key={policy} className={plasma.policy === policy ? 'active' : ''} onClick={() => plasma.setPolicy(policy)}>{policy === 'session' ? 'THIS SESSION' : policy === '30m' ? '30 MIN' : 'UNTIL OFF'}</button>)}</div>
-        <div className="plasma-control-group"><span>LOOK //</span>{(['neon-x', 'pink-riot', 'afterglow'] as PlasmaLook[]).map(look => <button key={look} className={plasma.look === look ? 'active' : ''} onClick={() => plasma.setLook(look)}>{look === 'neon-x' ? 'NEON X' : look === 'pink-riot' ? 'PINK RIOT' : 'AFTERGLOW'}</button>)}</div>
+        <div className="plasma-control-group"><span>LOOK //</span>{LOOK_BUTTONS.map(({ look, label }) => <button key={look} className={plasma.look === look ? 'active' : ''} onClick={() => plasma.setLook(look)}>{label}</button>)}</div>
         {plasma.mode === 'plasma' ? <>
-          <label><span>FROST {Math.round(plasma.frost * 100)}%</span><input type="range" min="0" max="0.75" step="0.05" value={plasma.frost} onChange={event => plasma.setFrost(Number(event.target.value))}/></label>
-          <label><span>FUSION {Math.round(plasma.blend)}px</span><input type="range" min="8" max="52" step="2" value={plasma.blend} onChange={event => plasma.setBlend(Number(event.target.value))}/></label>
+          <label><span>FROST {Math.round(plasma.frost * 100)}%</span><MotionSlider ariaLabel="Plasma frost" value={plasma.frost} min={0} max={0.75} step={0.05} format={v => `${Math.round(v * 100)}%`} onChange={v => plasma.setFrost(v)}/></label>
+          <label><span>FUSION {Math.round(plasma.blend)}px</span><MotionSlider ariaLabel="Plasma fusion" value={plasma.blend} min={8} max={52} step={2} format={v => `${Math.round(v)}px`} onChange={v => plasma.setBlend(v)}/></label>
         </> : <div className="matter-map" data-plasma-nodrag>
           <span>MATTER MAP //</span>
           {MATTER_SLOTS.map(({ slot, label }) => <label key={slot}>{label}<select value={plasma.matterMap[slot]} onChange={event => plasma.setMatterMaterial(slot, event.target.value as MatterMaterial)}>{MATERIAL_OPTIONS.map(material => <option key={material} value={material}>{material.toUpperCase()}</option>)}</select></label>)}

@@ -47,6 +47,14 @@ textarea {
   outline: none;
 }
 
+/* Keyboard focus must stay visible (M9): the reset above removes the
+   UA outline, so restore a clear indicator for keyboard focus only.
+   Mouse/touch focus stays clean via :focus-visible. */
+:focus-visible {
+  outline: 2px solid var(--xf-cyan, #00f0ff);
+  outline-offset: 2px;
+}
+
 /* Amendment v0.6 step 6: real weight variation, not letter-spacing tricks.
    Every h1/h2/h3 in the app previously rendered at the same weight (500) —
    hierarchy came entirely from font-size + letter-spacing, which is the

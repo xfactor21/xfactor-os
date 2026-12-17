@@ -1,8 +1,12 @@
 :root{
-  --xf-pink:#ff2aa1;
+  /* Phase 3 brand pass palette: pink leads, cyan/violet accent. */
+  --xf-bg:#08080c;
+  --xf-surface:#111118;
+  --xf-pink:#ff2e93;
   --xf-hot:#ff4db7;
-  --xf-cyan:#00f5ff;
+  --xf-cyan:#00f0ff;
   --xf-cyan-soft:#62fbff;
+  --xf-violet:#8b5cf6;
   --xf-brand-gradient:linear-gradient(135deg,var(--xf-pink) 0%,#ff4db7 34%,#8b5cf6 62%,var(--xf-cyan) 100%);
 }
 
@@ -108,7 +112,7 @@
 
 ::selection{background:rgba(255,42,161,.38);color:white}
 
-.xf-shard[data-incident-interactive='true']::before{
+.xf-shard::before{
   content:'CLICK TO OPEN DOSSIER';
   position:absolute;
   right:10px;
@@ -121,8 +125,8 @@
   transition:opacity .16s ease,transform .16s ease;
   pointer-events:none;
 }
-.xf-shard[data-incident-interactive='true']:hover::before,.xf-shard[data-incident-interactive='true']:focus-visible::before{opacity:1;transform:none}
-.xf-shard[data-incident-interactive='true']:focus-visible{outline:1px solid var(--xf-cyan);outline-offset:3px}
+.xf-shard:hover::before,.xf-shard:focus-visible::before{opacity:1;transform:none}
+.xf-shard:focus-visible{outline:1px solid var(--xf-cyan);outline-offset:3px}
 .incident-focus-pulse{
   animation:incidentFocusPulse 1.35s ease;
   border-color:var(--xf-cyan) !important;

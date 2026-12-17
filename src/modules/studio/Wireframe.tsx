@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { CSSProperties, MouseEvent as ReactMouseEvent, WheelEvent as ReactWheelEvent } from 'react';
 import type { ComponentVariantName, PrototypeLink, StudioComponent, StudioItem, StudioItemType, StudioSnapshot } from './types';
 import { SEED_STUDIO } from './seed';
+import { safeSetItem } from '../../xfactor/safeStorage';
 
 type Tool = 'select' | 'frame' | 'rect' | 'circle' | 'sticky' | 'component' | 'link';
 type HConstraint = 'left' | 'right' | 'left-right' | 'center' | 'scale';
@@ -160,8 +161,15 @@ export default function Wireframe({ boardId, isSeed, onExit }: { boardId: string
   const frames = useMemo(() => doc.items.filter((item) => item.type === 'frame'), [doc.items]);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => localStorage.setItem(storageKey(boardId), JSON.stringify(doc)), 180);
+    const timer = window.setTimeout(() => safeSetItem(storageKey(boardId), JSON.stringify(doc)), 180);
     return () => window.clearTimeout(timer);
+  }, [boardId, doc]);
+
+  // Studio exit Save flush (M9): write now instead of waiting out the debounce.
+  useEffect(() => {
+    const onFlush = () => safeSetItem(storageKey(boardId), JSON.stringify(doc));
+    window.addEventListener('xfactor:studio-flush', onFlush);
+    return () => window.removeEventListener('xfactor:studio-flush', onFlush);
   }, [boardId, doc]);
 
   function commit(next: WireSnapshot, record = true) {

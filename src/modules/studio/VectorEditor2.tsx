@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as RPointerEvent } from 'react';
 import PolyBool from 'polybooljs';
+import { safeSetItem } from '../../xfactor/safeStorage';
 
 type Tool = 'select' | 'direct' | 'pen' | 'rect' | 'ellipse';
 type FillMode = 'solid' | 'linear' | 'radial' | 'none';
@@ -115,8 +116,15 @@ export default function VectorEditor2({ boardId, onExit }: { boardId: string; on
   const dragRef = useRef<{ type: 'move' | 'draw' | 'node'; start: Point; before: VectorDoc; id?: string; node?: number; kind?: 'rect' | 'ellipse' } | null>(null);
 
   useEffect(() => {
-    const t = window.setTimeout(() => localStorage.setItem(keyFor(boardId), JSON.stringify(doc)), 180);
+    const t = window.setTimeout(() => safeSetItem(keyFor(boardId), JSON.stringify(doc)), 180);
     return () => window.clearTimeout(t);
+  }, [boardId, doc]);
+
+  // Studio exit Save flush (M9): write now instead of waiting out the debounce.
+  useEffect(() => {
+    const onFlush = () => safeSetItem(keyFor(boardId), JSON.stringify(doc));
+    window.addEventListener('xfactor:studio-flush', onFlush);
+    return () => window.removeEventListener('xfactor:studio-flush', onFlush);
   }, [boardId, doc]);
 
   const selectedItems = useMemo(() => doc.items.filter((i) => selected.includes(i.id)), [doc.items, selected]);

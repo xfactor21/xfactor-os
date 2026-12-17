@@ -1,4 +1,5 @@
 import type { StudioBoard, StudioMode } from './types';
+import { safeSetItem } from '../../xfactor/safeStorage';
 
 const BOARDS_KEY = 'xfactor-studio-boards-v1';
 const LEGACY_BOARDS_KEY = 'xos-studio-boards-v1';
@@ -11,7 +12,7 @@ export function loadBoards(): StudioBoard[] {
     const raw = localStorage.getItem(BOARDS_KEY) ?? localStorage.getItem(LEGACY_BOARDS_KEY);
     if (raw) {
       const boards = JSON.parse(raw) as StudioBoard[];
-      if (!localStorage.getItem(BOARDS_KEY)) localStorage.setItem(BOARDS_KEY, JSON.stringify(boards));
+      if (!localStorage.getItem(BOARDS_KEY)) safeSetItem(BOARDS_KEY, JSON.stringify(boards));
       return boards;
     }
   } catch {
@@ -21,7 +22,9 @@ export function loadBoards(): StudioBoard[] {
 }
 
 function saveBoards(boards: StudioBoard[]) {
-  localStorage.setItem(BOARDS_KEY, JSON.stringify(boards));
+  // Never throws: a quota failure announces itself via the storage-error
+  // event so the shell can tell the user instead of dying mid-save.
+  safeSetItem(BOARDS_KEY, JSON.stringify(boards));
 }
 
 function announce(action: 'create'|'update'|'delete', board?: StudioBoard, boardId?: string) {

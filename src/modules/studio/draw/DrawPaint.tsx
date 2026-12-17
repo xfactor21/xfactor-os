@@ -1,10 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as RPointerEvent } from 'react';
 import { DrawEngine, hexToRgb, hsbToRgb, rgbToHex, rgbToHsb } from './DrawEngine';
+import { clearSelectedPixels, nudgeSelection, runDrawProAction, type DrawProAction } from './drawSelectionOps';
+import { isEditableTarget } from '../../../xfactor/a11y';
 import type { SymmetryMode } from './DrawEngine';
 import type { BlendMode, BrushSettings, BrushType, DrawDocument } from '../types';
 import Icon from '../../../design-system/icons/Icon';
 import type { IconName } from '../../../design-system/icons/registry';
+import { safeSetItem } from '../../../xfactor/safeStorage';
 
 type Tool = 'brush' | 'eraser' | 'marquee' | 'lasso' | 'wand' | 'fill' | 'eyedropper' | 'gradient' | 'clone' | 'smudge' | 'heal' | 'text';
 
@@ -36,7 +39,7 @@ function loadPresets(): BrushPreset[] {
 }
 function savePresets(list: BrushPreset[]) {
   try {
-    localStorage.setItem(PRESET_KEY, JSON.stringify(list));
+    safeSetItem(PRESET_KEY, JSON.stringify(list));
   } catch {
     /* best-effort */
   }
@@ -134,7 +137,7 @@ export default function DrawPaint({ boardId, onExit }: { boardId: string; onExit
       const eng = engineRef.current;
       if (!eng) return;
       try {
-        localStorage.setItem(docKey(boardId), JSON.stringify(eng.toDocument(swatches)));
+        safeSetItem(docKey(boardId), JSON.stringify(eng.toDocument(swatches)));
       } catch {
         // localStorage quota exceeded on a large multi-layer painting —
         // non-fatal, the Captain just won't get autosave for this edit.
@@ -146,6 +149,41 @@ export default function DrawPaint({ boardId, onExit }: { boardId: string; onExit
     // callbacks on every committed edit — that's what actually drives this
     // effect to re-fire and autosave, not just boardId/ready/swatches.
   }, [boardId, ready, swatches, tick]);
+
+  /* ============ selection pro tools (M8: React, was a DOM enhancer) ============ */
+  const proAction = (action: DrawProAction) => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    runDrawProAction(eng, action);
+    bump();
+  };
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const eng = engineRef.current;
+      if (!eng?.selection || isEditableTarget(event.target)) return;
+      const amount = event.shiftKey ? 10 : 1;
+      if (event.key === 'ArrowLeft') { event.preventDefault(); nudgeSelection(eng, -amount, 0); bump(); }
+      if (event.key === 'ArrowRight') { event.preventDefault(); nudgeSelection(eng, amount, 0); bump(); }
+      if (event.key === 'ArrowUp') { event.preventDefault(); nudgeSelection(eng, 0, -amount); bump(); }
+      if (event.key === 'ArrowDown') { event.preventDefault(); nudgeSelection(eng, 0, amount); bump(); }
+      if (event.key === 'Delete' || event.key === 'Backspace') { event.preventDefault(); clearSelectedPixels(eng); bump(); }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+    // bump is a stable tick setter wrapper.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /* ============ Studio exit flush (M9 Save path) ============ */
+  useEffect(() => {
+    const onFlush = () => {
+      const eng = engineRef.current;
+      if (!eng || !ready) return;
+      try { safeSetItem(docKey(boardId), JSON.stringify(eng.toDocument(swatches))); } catch { /* quota: autosave already warned */ }
+    };
+    window.addEventListener('xfactor:studio-flush', onFlush);
+    return () => window.removeEventListener('xfactor:studio-flush', onFlush);
+  }, [boardId, ready, swatches]);
 
   function worldPos(e: RPointerEvent<HTMLCanvasElement>): [number, number] {
     const r = canvasRef.current!.getBoundingClientRect();
@@ -446,6 +484,18 @@ export default function DrawPaint({ boardId, onExit }: { boardId: string; onExit
           <button className="chip" onClick={() => setPanel(panel === 'history' ? 'none' : 'history')}>HISTORY</button>
           <button className="chip" onClick={() => setPanel(panel === 'resize' ? 'none' : 'resize')}>RESIZE/CROP</button>
           <button className="chip" onClick={() => setPanel(panel === 'export' ? 'none' : 'export')}>EXPORT <Icon name="chevronDown" size={12} /></button>
+        </div>
+        <div id="dpProActions" aria-label="Selection and layer transforms">
+          <button className="chip draw-pro-action" type="button" title="Nudge selection left · Arrow Left" onClick={() => proAction('left')}>←</button>
+          <button className="chip draw-pro-action" type="button" title="Nudge selection up · Arrow Up" onClick={() => proAction('up')}>↑</button>
+          <button className="chip draw-pro-action" type="button" title="Nudge selection down · Arrow Down" onClick={() => proAction('down')}>↓</button>
+          <button className="chip draw-pro-action" type="button" title="Nudge selection right · Arrow Right" onClick={() => proAction('right')}>→</button>
+          <button className="chip draw-pro-action" type="button" title="Flip selected pixels horizontally" onClick={() => proAction('flip-h')}>FLIP H</button>
+          <button className="chip draw-pro-action" type="button" title="Flip selected pixels vertically" onClick={() => proAction('flip-v')}>FLIP V</button>
+          <button className="chip draw-pro-action" type="button" title="Duplicate selected pixels to a new layer" onClick={() => proAction('selection-layer')}>SEL→LAYER</button>
+          <button className="chip draw-pro-action" type="button" title="Clear pixels inside the current selection · Delete" onClick={() => proAction('clear-selection')}>CLEAR SEL</button>
+          <button className="chip draw-pro-action" type="button" title="Duplicate active layer" onClick={() => proAction('duplicate-layer')}>DUP LAYER</button>
+          <button className="chip draw-pro-action" type="button" title="Merge active layer into the layer below" onClick={() => proAction('merge-down')}>MERGE ↓</button>
         </div>
       </div>
 
