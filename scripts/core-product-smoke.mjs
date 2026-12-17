@@ -19,24 +19,25 @@ const reloadShell = async () => { await page.reload({ waitUntil: 'domcontentload
 
 // Software-rendered CI frames can keep Playwright's stability check from
 // ever passing on animated surfaces (the click takes effect but the
-// action never resolves). Try a real click briefly, then fall back to a
-// DOM click, which exercises the same React handlers.
+// action never resolves, and a retry would double-fire the handler).
+// Plain clicks therefore dispatch once at DOM level, exercising the same
+// React handlers. Modifier clicks (Shift multi-select) keep real
+// pointer input, which CI handles reliably.
 async function stableClick(locator, options = {}) {
   await locator.waitFor({ state: 'visible' });
-  try {
-    await locator.click({ timeout: 10000, ...options });
-  } catch {
-    const shift = (options.modifiers || []).includes('Shift');
-    await locator.evaluate((el, withShift) => {
-      el.scrollIntoView({ block: 'center' });
-      const opts = { bubbles: true, cancelable: true, shiftKey: withShift, pointerId: 1, pointerType: 'mouse', isPrimary: true };
-      el.dispatchEvent(new PointerEvent('pointerdown', opts));
-      el.dispatchEvent(new MouseEvent('mousedown', opts));
-      el.dispatchEvent(new PointerEvent('pointerup', opts));
-      el.dispatchEvent(new MouseEvent('mouseup', opts));
-      el.dispatchEvent(new MouseEvent('click', opts));
-    }, shift);
+  if ((options.modifiers || []).length) {
+    await locator.click({ timeout: 30000, ...options });
+    return;
   }
+  await locator.evaluate(el => {
+    el.scrollIntoView({ block: 'center' });
+    const opts = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true };
+    el.dispatchEvent(new PointerEvent('pointerdown', opts));
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new PointerEvent('pointerup', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.dispatchEvent(new MouseEvent('click', opts));
+  });
 }
 
 const check = async (label, fn) => {
