@@ -9,6 +9,9 @@
 //      so this check cannot pass by the graph silently collapsing.
 import fs from 'node:fs';
 import path from 'node:path';
+// Surface failures as GitHub annotations so CI failures are diagnosable without log access.
+process.on('uncaughtException', e => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${e.message}`); console.error(e); process.exit(1); });
+
 
 const root = process.cwd();
 const exts = ['.ts', '.tsx', '.js', '.jsx', '.mjs', '.css', '.json'];

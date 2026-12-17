@@ -1,6 +1,9 @@
 import fs from 'node:fs';
 import vm from 'node:vm';
 import ts from 'typescript';
+// Surface failures as GitHub annotations so CI failures are diagnosable without log access.
+process.on('uncaughtException', e => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${e.message}`); console.error(e); process.exit(1); });
+
 
 let passed = 0;
 function assert(name, condition) {

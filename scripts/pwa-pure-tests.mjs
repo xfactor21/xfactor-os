@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+// Surface failures as GitHub annotations so CI failures are diagnosable without log access.
+process.on('uncaughtException', e => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${e.message}`); console.error(e); process.exit(1); });
+
 function assert(name, condition) { if (!condition) throw new Error(`FAIL: ${name}`); console.log(`PASS: ${name}`); }
 const manifest = JSON.parse(fs.readFileSync(new URL('../public/manifest.webmanifest', import.meta.url), 'utf8'));
 const index = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');

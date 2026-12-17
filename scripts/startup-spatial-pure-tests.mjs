@@ -1,5 +1,8 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+// Surface failures as GitHub annotations so CI failures are diagnosable without log access.
+process.on('uncaughtException', e => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${e.message}`); console.error(e); process.exit(1); });
+
 const read=p=>fs.readFileSync(p,'utf8');
 const index=read('index.html');
 const main=read('src/main.tsx');

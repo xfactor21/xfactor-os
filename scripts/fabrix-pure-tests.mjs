@@ -1,4 +1,7 @@
 import fs from 'node:fs';
+// Surface failures as GitHub annotations so CI failures are diagnosable without log access.
+process.on('uncaughtException', e => { if (process.env.GITHUB_ACTIONS) console.log(`::error::${e.message}`); console.error(e); process.exit(1); });
+
 function assert(name,condition){if(!condition)throw new Error(`FAIL: ${name}`);console.log(`PASS: ${name}`)}
 const manifest=JSON.parse(fs.readFileSync('fabrix.manifest.json','utf8'));assert('fabriX manifest uses suite schema 0.3',manifest.schema_version==='0.3');assert('xFactor.OS has stable planet.X product id',manifest.product_id==='planetx.xfactor-os');assert('fabriX adapter is versioned',manifest.adapter_version==='1.0.0');assert('registration cannot manufacture xFactor.OS entitlement',manifest.entitlement?.authority==='xfactor-os'&&manifest.entitlement?.software_license===true&&manifest.entitlement?.registration_grants_entitlement===false);
 for(const capability of ['filesystem.project','build.result','website.capture','release.artifact','cli.command'])assert(`manifest exposes real xFactor capability: ${capability}`,manifest.provides.includes(capability));
