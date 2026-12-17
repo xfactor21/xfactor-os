@@ -192,6 +192,11 @@ await check('workspace backup exports current core relationships', async () => {
 await check('workspace restore replaces damaged local state with normalized backup', async () => {
   await page.evaluate(() => localStorage.setItem('xfactor-os-workspace-v2', '{"schemaVersion":2,"incidents":[],"piles":[],"signals":[],"assets":[],"activity":[],"positions":{},"savedLayouts":[]}'));
   await reloadShell();
+  // Reload can land on the last room (Tape from the backup check); the
+  // empty-state assertion belongs to the Floor, so navigate there first
+  // instead of assuming the boot view.
+  await page.locator('.xf-topbar').waitFor();
+  await stableClick(page.getByRole('button', { name: /FLOOR/i }).first());
   await page.getByText('YOUR FLOOR IS EMPTY.').waitFor();
   const restoreInput = page.locator('input[type="file"][accept*="application/json"]');
   await restoreInput.setInputFiles({ name: 'core-backup.json', mimeType: 'application/json', buffer: Buffer.from(backupText) });
