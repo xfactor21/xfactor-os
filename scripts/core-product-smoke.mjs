@@ -31,6 +31,10 @@ async function stableClick(locator, options = {}) {
   }
   await locator.evaluate(el => {
     el.scrollIntoView({ block: 'center' });
+    // A real click focuses the control; synthetic dispatch does not, and
+    // the app ignores keyboard shortcuts while focus sits in an input
+    // (Ctrl+J after the Hotwire TASK click never opened the Signal view).
+    el.focus();
     const opts = { bubbles: true, cancelable: true, pointerId: 1, pointerType: 'mouse', isPrimary: true };
     el.dispatchEvent(new PointerEvent('pointerdown', opts));
     el.dispatchEvent(new MouseEvent('mousedown', opts));
