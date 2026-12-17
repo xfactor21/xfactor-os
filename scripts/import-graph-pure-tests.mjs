@@ -26,7 +26,9 @@ function resolveImport(fromFile, spec) {
   const base = path.resolve(path.dirname(fromFile), spec);
   const candidates = [base, ...exts.map((e) => base + e), ...exts.map((e) => path.join(base, `index${e}`))];
   for (const candidate of candidates) {
-    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return path.relative(root, candidate);
+    // Normalize to forward slashes: path.relative returns backslashes on
+    // Windows, and every comparison below uses forward-slash paths.
+    if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return path.relative(root, candidate).split(path.sep).join('/');
   }
   return null;
 }
