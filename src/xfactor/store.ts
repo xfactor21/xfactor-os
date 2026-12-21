@@ -113,6 +113,7 @@ function normalizeIncident(value: unknown): Incident | null {
     createdAt,
     updatedAt,
     deletedAt,
+    demoSeed:bool(value.demoSeed) || undefined,
   };
 }
 
@@ -120,7 +121,7 @@ function normalizePile(value: unknown): Pile | null {
   if (!isRecord(value) || typeof value.id !== 'string' || !value.id) return null;
   const createdAt = finite(value.createdAt,now());
   const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
-  return { id:value.id, name:text(value.name,'NEW PILE').slice(0,240), stamp:text(value.stamp,'CONTROLLED MESS').slice(0,160), collapsed:bool(value.collapsed), createdAt, updatedAt, deletedAt };
+  return { id:value.id, name:text(value.name,'NEW PILE').slice(0,240), stamp:text(value.stamp,'CONTROLLED MESS').slice(0,160), collapsed:bool(value.collapsed), createdAt, updatedAt, deletedAt, demoSeed:bool(value.demoSeed) || undefined };
 }
 
 const tombstoneKind = (value: unknown): TombstoneKind | null => value === 'incident' || value === 'signal' || value === 'asset' || value === 'pile' || value === 'layout' ? value : null;
@@ -148,7 +149,7 @@ function normalizeSignal(value: unknown): Signal | null {
   const createdAt=finite(value.createdAt,now());
   const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
   const done=bool(value.done);
-  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done, completedAt:done && typeof value.completedAt === 'number' && Number.isFinite(value.completedAt) ? value.completedAt : undefined, dueAt:typeof value.dueAt === 'number' && Number.isFinite(value.dueAt) && value.dueAt > 0 ? value.dueAt : undefined, createdAt, updatedAt, deletedAt };
+  return { id:value.id, text:text(value.text).slice(0,10000), type:signalType(value.type), incidentId:typeof value.incidentId === 'string' ? value.incidentId : undefined, pinned:bool(value.pinned), done, completedAt:done && typeof value.completedAt === 'number' && Number.isFinite(value.completedAt) ? value.completedAt : undefined, dueAt:typeof value.dueAt === 'number' && Number.isFinite(value.dueAt) && value.dueAt > 0 ? value.dueAt : undefined, createdAt, updatedAt, deletedAt, demoSeed:bool(value.demoSeed) || undefined };
 }
 
 function normalizeAsset(value: unknown): Asset | null {
@@ -171,6 +172,7 @@ function normalizeAsset(value: unknown): Asset | null {
     createdAt,
     updatedAt,
     deletedAt,
+    demoSeed:bool(value.demoSeed) || undefined,
   };
 }
 
@@ -189,6 +191,7 @@ function normalizeActivity(value: unknown): ActivityEvent | null {
     entityKind:trashEntityKind(value.entityKind),
     entityId:typeof value.entityId === 'string' ? value.entityId.slice(0,200) : undefined,
     editCount:editCount > 1 ? Math.min(editCount, 100000) : undefined,
+    demoSeed:bool(value.demoSeed) || undefined,
   };
 }
 
@@ -244,7 +247,7 @@ function normalizeLayout(value: unknown): SavedLayout | null {
   if (isRecord(value.windows)) for (const [id,rect] of Object.entries(value.windows)) { const clean=normalizeWindowRect(rect); if(clean) windows[id]=clean; }
   const createdAt = finite(value.createdAt,now());
   const { deletedAt, updatedAt } = resolveDeletedAt(value.deletedAt, finite(value.updatedAt,createdAt));
-  return { id:value.id, name:text(value.name,'SAVED LAYOUT').slice(0,240), positions, windows:Object.keys(windows).length ? windows : undefined, createdAt, updatedAt, deletedAt };
+  return { id:value.id, name:text(value.name,'SAVED LAYOUT').slice(0,240), positions, windows:Object.keys(windows).length ? windows : undefined, createdAt, updatedAt, deletedAt, demoSeed:bool(value.demoSeed) || undefined };
 }
 
 const spatialKind = (value: unknown): SpatialEntityKind | null => value === 'incident' || value === 'signal' || value === 'asset' || value === 'studio' ? value : null;
@@ -267,6 +270,7 @@ function normalizeSpatialBundle(value: unknown): SpatialBundle | null {
     pileId:typeof value.pileId === 'string' ? value.pileId : undefined,
     createdAt,
     updatedAt:finite(value.updatedAt,createdAt),
+    demoSeed:bool(value.demoSeed) || undefined,
   };
 }
 
@@ -363,6 +367,8 @@ export function normalizeWorkspace(value: unknown): WorkspaceState | null {
     spatialBundles:spatialBundles.slice(0,200),
     tombstones,
     selectedIncidentId:typeof value.selectedIncidentId === 'string' && liveIncidentIds.has(value.selectedIncidentId) ? value.selectedIncidentId : undefined,
+    demoWorkspace:bool(value.demoWorkspace) || undefined,
+    demoSeedVersion:typeof value.demoSeedVersion === 'number' && Number.isFinite(value.demoSeedVersion) ? Math.max(0,Math.floor(value.demoSeedVersion)) : undefined,
   };
 }
 

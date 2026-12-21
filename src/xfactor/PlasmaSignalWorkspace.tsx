@@ -26,6 +26,7 @@ interface PlasmaSignalWorkspaceProps {
   digest?: SignalDigest;
   onOpenIncident?: (incidentId: string) => void;
   onBundle?: (firstId: string, secondId: string) => void;
+  demoWorkspace?: boolean;
 }
 
 type Layout = Record<string, Offset>;
@@ -136,9 +137,13 @@ function signalMaterial(signal: Signal, plasma: PlasmaController): MatterMateria
 }
 
 
-function SignalTextField({signal,onUpdate,plasma}:{signal:Signal;onUpdate:(id:string,changes:Partial<Signal>)=>void;plasma?:boolean}) {
+function SignalTextField({signal,onUpdate,plasma,readOnly=false}:{signal:Signal;onUpdate:(id:string,changes:Partial<Signal>)=>void;plasma?:boolean;readOnly?:boolean}) {
   const field = useCommittedField(signal.id, signal.text, value => onUpdate(signal.id, { text: value }));
-  return <textarea {...(plasma ? { 'data-plasma-nodrag': true } : {})} value={field.value} onChange={event => field.setValue(event.target.value)} onBlur={field.commitNow}/>;
+  return <textarea {...(plasma ? { 'data-plasma-nodrag': true } : {})} value={field.value} readOnly={readOnly} title={readOnly ? 'Seeded demo content is reset-only' : undefined} onChange={event => field.setValue(event.target.value)} onBlur={field.commitNow}/>;
+}
+
+function DemoSignalTag() {
+  return <span className="xf-demo-tag" title="Seeded demo content">DEMO</span>;
 }
 
 function NormalSignalList({
@@ -146,29 +151,31 @@ function NormalSignalList({
   incidents,
   onUpdate,
   onDelete,
+  demoWorkspace = false,
 }: {
   signals: Signal[];
   incidents: Incident[];
   onUpdate: (id: string, changes: Partial<Signal>) => void;
   onDelete: (signal: Signal) => void;
+  demoWorkspace?: boolean;
 }) {
   if (!signals.length) return <div className="xf-empty plasma-empty"><Sparkles size={22}/><b>NO SIGNAL YET</b><p>Use Hotwire below. Capture anything before your brain talks you out of it.</p></div>;
   return <div className="signal-full">{signals.map(signal => <article className={`signal-row signal-row-full ${signal.done ? 'done' : ''}`} key={signal.id}>
     <button onClick={() => onUpdate(signal.id, { done: !signal.done })}>{signal.done ? <Check size={14}/> : <span className={`sig-dot ${signal.type}`}/>}</button>
     <div className="signal-body">
-      <small>{signal.type.toUpperCase()} · {relative(signal.createdAt)} AGO{signal.dueAt ? <> · <span className={`xf-due-chip ${!signal.done && signal.dueAt < Date.now() ? 'overdue' : ''}`}>DUE {dueLabel(signal.dueAt)}</span></> : null}</small>
-      <SignalTextField signal={signal} onUpdate={onUpdate}/>
+      <small>{signal.type.toUpperCase()} {signal.demoSeed && <DemoSignalTag/>} · {relative(signal.createdAt)} AGO{signal.dueAt ? <> · <span className={`xf-due-chip ${!signal.done && signal.dueAt < Date.now() ? 'overdue' : ''}`}>DUE {dueLabel(signal.dueAt)}</span></> : null}</small>
+      <SignalTextField signal={signal} onUpdate={onUpdate} readOnly={demoWorkspace && signal.demoSeed}/>
       <div className="signal-routing">
-        <select value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}>
+        <select disabled={demoWorkspace && signal.demoSeed} value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}>
           <option value="spark">SPARK</option><option value="task">TASK</option><option value="note">NOTE</option><option value="link">LINK</option>
         </select>
-        <select value={signal.incidentId ?? ''} onChange={event => onUpdate(signal.id, { incidentId: event.target.value || undefined })}>
+        <select disabled={demoWorkspace && signal.demoSeed} value={signal.incidentId ?? ''} onChange={event => onUpdate(signal.id, { incidentId: event.target.value || undefined })}>
           <option value="">UNROUTED</option>{incidents.map(incident => <option key={incident.id} value={incident.id}>{incident.name}</option>)}
         </select>
       </div>
     </div>
     <button className={signal.pinned ? 'active-icon' : ''} onClick={() => onUpdate(signal.id, { pinned: !signal.pinned })}><Pin size={13}/></button>
-    <button onClick={() => onDelete(signal)}><Trash2 size={13}/></button>
+    <button disabled={demoWorkspace && signal.demoSeed} title={demoWorkspace && signal.demoSeed ? 'Seeded demo content is reset-only' : 'Delete signal'} onClick={() => onDelete(signal)}><Trash2 size={13}/></button>
   </article>)}</div>;
 }
 
@@ -178,21 +185,24 @@ function SignalSurfaceContent({
   material,
   onUpdate,
   onDelete,
+  demoWorkspace = false,
 }: {
   signal: Signal;
   incidents: Incident[];
   material?: MatterMaterial;
   onUpdate: (id: string, changes: Partial<Signal>) => void;
   onDelete: (signal: Signal) => void;
+  demoWorkspace?: boolean;
 }) {
+  const seeded = demoWorkspace && signal.demoSeed;
   return <div className={`xf-plasma-note-inner ${material ? `matter-inner material-${material}` : ''}`}>
-    <div className="xf-plasma-note-head"><span>{signal.type.toUpperCase()} · {relative(signal.createdAt)} AGO{material ? ` · ${material.toUpperCase()}` : ''}</span><button data-plasma-nodrag className={signal.pinned ? 'active' : ''} onClick={() => onUpdate(signal.id, { pinned: !signal.pinned })}><Pin size={12}/></button></div>
-    <SignalTextField signal={signal} onUpdate={onUpdate} plasma/>
+    <div className="xf-plasma-note-head"><span>{signal.type.toUpperCase()} {signal.demoSeed && <DemoSignalTag/>} · {relative(signal.createdAt)} AGO{material ? ` · ${material.toUpperCase()}` : ''}</span><button data-plasma-nodrag className={signal.pinned ? 'active' : ''} onClick={() => onUpdate(signal.id, { pinned: !signal.pinned })}><Pin size={12}/></button></div>
+    <SignalTextField signal={signal} onUpdate={onUpdate} plasma readOnly={seeded}/>
     <div className="xf-plasma-note-route" data-plasma-nodrag>
-      <select value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}><option value="spark">SPARK</option><option value="task">TASK</option><option value="note">NOTE</option><option value="link">LINK</option></select>
-      <select value={signal.incidentId ?? ''} onChange={event => onUpdate(signal.id, { incidentId: event.target.value || undefined })}><option value="">UNROUTED</option>{incidents.map(incident => <option key={incident.id} value={incident.id}>{incident.name}</option>)}</select>
+      <select disabled={seeded} value={signal.type} onChange={event => onUpdate(signal.id, { type: event.target.value as SignalType })}><option value="spark">SPARK</option><option value="task">TASK</option><option value="note">NOTE</option><option value="link">LINK</option></select>
+      <select disabled={seeded} value={signal.incidentId ?? ''} onChange={event => onUpdate(signal.id, { incidentId: event.target.value || undefined })}><option value="">UNROUTED</option>{incidents.map(incident => <option key={incident.id} value={incident.id}>{incident.name}</option>)}</select>
     </div>
-    <div className="xf-plasma-note-foot"><button data-plasma-nodrag onClick={() => onUpdate(signal.id, { done: !signal.done })}>{signal.done ? <><Check size={11}/> DONE</> : 'MARK DONE'}</button><button data-plasma-nodrag className="danger" onClick={() => onDelete(signal)}><Trash2 size={11}/> REMOVE</button></div>
+    <div className="xf-plasma-note-foot"><button data-plasma-nodrag onClick={() => onUpdate(signal.id, { done: !signal.done })}>{signal.done ? <><Check size={11}/> DONE</> : 'MARK DONE'}</button><button data-plasma-nodrag className="danger" disabled={seeded} title={seeded ? 'Seeded demo content is reset-only' : 'Remove signal'} onClick={() => onDelete(signal)}><Trash2 size={11}/> REMOVE</button></div>
   </div>;
 }
 
@@ -208,6 +218,7 @@ function LiquidBoard({
   onUpdate,
   onDelete,
   onBundle,
+  demoWorkspace = false,
 }: {
   signals: Signal[];
   incidents: Incident[];
@@ -220,6 +231,7 @@ function LiquidBoard({
   onUpdate: (id: string, changes: Partial<Signal>) => void;
   onDelete: (signal: Signal) => void;
   onBundle?: (firstId: string, secondId: string) => void;
+  demoWorkspace?: boolean;
 }) {
   const momentum = useRef(new Map<string, PointerMomentum>());
   const [joinedIds, setJoinedIds] = useState<Set<string>>(() => new Set());
@@ -308,7 +320,7 @@ function LiquidBoard({
         padding={16}
         style={{ width: 258, height: 170, position: 'absolute', left: 0, top: 0 }}
       >
-        <SignalSurfaceContent signal={signal} incidents={incidents} onUpdate={onUpdate} onDelete={onDelete}/>
+        <SignalSurfaceContent signal={signal} incidents={incidents} onUpdate={onUpdate} onDelete={onDelete} demoWorkspace={demoWorkspace}/>
       </Plasma>;
     })}
   </PlasmaProvider>;
@@ -325,6 +337,7 @@ function MatterBoard({
   onLayout,
   onUpdate,
   onDelete,
+  demoWorkspace = false,
 }: {
   signals: Signal[];
   incidents: Incident[];
@@ -336,6 +349,7 @@ function MatterBoard({
   onLayout: (id: string, next: Offset) => void;
   onUpdate: (id: string, changes: Partial<Signal>) => void;
   onDelete: (signal: Signal) => void;
+  demoWorkspace?: boolean;
 }) {
   const momentum = useRef(new Map<string, PointerMomentum>());
   const [joinedIds, setJoinedIds] = useState<Set<string>>(() => new Set());
@@ -437,7 +451,7 @@ function MatterBoard({
             padding={16}
             style={{ width: 258, height: 170, position: 'absolute', left: 0, top: 0 }}
           >
-            <SignalSurfaceContent signal={signal} incidents={incidents} material={material} onUpdate={onUpdate} onDelete={onDelete}/>
+            <SignalSurfaceContent signal={signal} incidents={incidents} material={material} onUpdate={onUpdate} onDelete={onDelete} demoWorkspace={demoWorkspace}/>
           </Plasma>;
         })}
       </PlasmaProvider>;
@@ -458,6 +472,7 @@ export default function PlasmaSignalWorkspace({
   digest,
   onOpenIncident,
   onBundle,
+  demoWorkspace = false,
 }: PlasmaSignalWorkspaceProps) {
   const stage = useRef<HTMLDivElement>(null);
   const [layout, setLayout] = useState<Layout>({});
@@ -523,7 +538,7 @@ export default function PlasmaSignalWorkspace({
       {plasma.active && <><button className={scope === 'incident' ? 'active' : ''} disabled={!selectedIncidentId} onClick={() => setScope('incident')}>CURRENT INCIDENT</button><button className={scope === 'all' ? 'active' : ''} onClick={() => setScope('all')}>ALL SIGNALS</button></>}
     </div>
 
-    {plasma.mode === 'normal' ? <NormalSignalList signals={filtered} incidents={incidents} onUpdate={onUpdate} onDelete={onDelete}/> : <>
+    {plasma.mode === 'normal' ? <NormalSignalList signals={filtered} incidents={incidents} onUpdate={onUpdate} onDelete={onDelete} demoWorkspace={demoWorkspace}/> : <>
       <div className={`plasma-controls ${plasma.mode === 'matter' ? 'matter-controls' : ''}`}>
         <div className="plasma-control-group"><span>KEEP IT ON //</span>{(['session', '30m', 'remember'] as PlasmaPolicy[]).map(policy => <button key={policy} className={plasma.policy === policy ? 'active' : ''} onClick={() => plasma.setPolicy(policy)}>{policy === 'session' ? 'THIS SESSION' : policy === '30m' ? '30 MIN' : 'UNTIL OFF'}</button>)}</div>
         <div className="plasma-control-group"><span>LOOK //</span>{LOOK_BUTTONS.map(({ look, label }) => <button key={look} className={plasma.look === look ? 'active' : ''} onClick={() => plasma.setLook(look)}>{label}</button>)}</div>
@@ -540,7 +555,7 @@ export default function PlasmaSignalWorkspace({
 
       <div ref={stage} className={`xf-plasma-stage ${plasma.mode === 'matter' ? 'xf-matter-stage' : ''}`}>
         <div className="xf-plasma-hint">{plasma.mode === 'matter' ? 'LIKE MATTER FUSES // UNLIKE MATTER STAYS DISTINCT // ALL OF IT STILL SNAPS TO THE GRID' : 'DRAG UNTIL THEY TOUCH // PROXIMITY IS TEMPORARY ORGANIZATION'}</div>
-        {plasma.mode === 'plasma' ? <LiquidBoard signals={visibleSignals} incidents={incidents} compact={compact} layout={layout} layoutScope={layoutScope} stage={stage} plasma={plasma} onLayout={(id, next) => setLayout(current => ({ ...current, [id]: next }))} onUpdate={onUpdate} onDelete={onDelete} onBundle={onBundle}/> : <MatterBoard signals={visibleSignals} incidents={incidents} compact={compact} layout={layout} layoutScope={layoutScope} stage={stage} plasma={plasma} onLayout={(id, next) => setLayout(current => ({ ...current, [id]: next }))} onUpdate={onUpdate} onDelete={onDelete}/>} 
+        {plasma.mode === 'plasma' ? <LiquidBoard signals={visibleSignals} incidents={incidents} compact={compact} layout={layout} layoutScope={layoutScope} stage={stage} plasma={plasma} onLayout={(id, next) => setLayout(current => ({ ...current, [id]: next }))} onUpdate={onUpdate} onDelete={onDelete} onBundle={onBundle} demoWorkspace={demoWorkspace}/> : <MatterBoard signals={visibleSignals} incidents={incidents} compact={compact} layout={layout} layoutScope={layoutScope} stage={stage} plasma={plasma} onLayout={(id, next) => setLayout(current => ({ ...current, [id]: next }))} onUpdate={onUpdate} onDelete={onDelete} demoWorkspace={demoWorkspace}/>} 
         {filtered.length > visibleSignals.length && <div className="xf-plasma-overflow">SHOWING {visibleSignals.length} OF {filtered.length} // FILTER TO REDUCE GPU LOAD</div>}
       </div>
     </>}
