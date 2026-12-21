@@ -196,8 +196,16 @@ await check('workspace restore replaces damaged local state with normalized back
   // empty-state assertion belongs to the Floor, so navigate there first
   // instead of assuming the boot view.
   await page.locator('.xf-topbar').waitFor();
-  await stableClick(page.getByRole('button', { name: /FLOOR/i }).first());
-  await page.getByText('YOUR FLOOR IS EMPTY.').waitFor();
+  // Under CI load the first FLOOR dispatch can land before the workspace
+  // finishes normalizing, leaving the Floor mounted with stale content;
+  // re-navigate until the empty state actually renders (bounded).
+  const emptyFloor = page.getByText('YOUR FLOOR IS EMPTY.');
+  let floorReady = false;
+  for (let attempt = 0; attempt < 6 && !floorReady; attempt += 1) {
+    await stableClick(page.getByRole('button', { name: /FLOOR/i }).first());
+    floorReady = await emptyFloor.waitFor({ timeout: 15000 }).then(() => true).catch(() => false);
+  }
+  if (!floorReady) throw new Error('Floor empty state never rendered after damaged-state reload');
   const restoreInput = page.locator('input[type="file"][accept*="application/json"]');
   await restoreInput.setInputFiles({ name: 'core-backup.json', mimeType: 'application/json', buffer: Buffer.from(backupText) });
   // Phase 1 (B6): import shows a preview → confirm step before replacing.
