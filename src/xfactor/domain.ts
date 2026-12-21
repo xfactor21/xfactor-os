@@ -15,6 +15,7 @@ export interface SpatialBundle {
   pileId?: string;
   createdAt: number;
   updatedAt: number;
+  demoSeed?: boolean;
 }
 
 export interface Position { x: number; y: number; rotation: number; }
@@ -41,6 +42,8 @@ export interface Incident {
   updatedAt: number;
   /** Soft-delete marker (M1): set when the entity is in Trash. Lists filter it out; restore clears it. */
   deletedAt?: number;
+  /** Seeded web-demo content. Content/existence are reset-only in the demo; reversible play state may change. */
+  demoSeed?: boolean;
 }
 
 export interface Pile {
@@ -51,6 +54,7 @@ export interface Pile {
   createdAt: number;
   updatedAt: number;
   deletedAt?: number;
+  demoSeed?: boolean;
 }
 
 export type TombstoneKind = 'incident' | 'signal' | 'asset' | 'pile' | 'layout';
@@ -80,6 +84,7 @@ export interface Signal {
   createdAt: number;
   updatedAt: number;
   deletedAt?: number;
+  demoSeed?: boolean;
 }
 
 export interface Asset {
@@ -98,6 +103,7 @@ export interface Asset {
   createdAt: number;
   updatedAt: number;
   deletedAt?: number;
+  demoSeed?: boolean;
 }
 
 export type TrashEntityKind = 'incident' | 'pile' | 'signal' | 'asset' | 'layout';
@@ -113,6 +119,7 @@ export interface ActivityEvent {
   entityId?: string;
   /** Coalesced edit count for repeated incident edits in one session (M2). */
   editCount?: number;
+  demoSeed?: boolean;
 }
 
 /** Floating-window rectangle in CSS pixels, relative to the main area (Phase 4 windowed mode). */
@@ -132,6 +139,7 @@ export interface SavedLayout {
   createdAt: number;
   updatedAt?: number;
   deletedAt?: number;
+  demoSeed?: boolean;
 }
 
 export interface WorkspaceState {
@@ -148,4 +156,7 @@ export interface WorkspaceState {
   spatialBundles: SpatialBundle[];
   tombstones: Tombstone[];
   selectedIncidentId?: string;
+  /** True only for the seeded web-demo workspace; a pre-existing real workspace never gets this flag. */
+  demoWorkspace?: boolean;
+  demoSeedVersion?: number;
 }

@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite'
+import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import { resolve } from 'path'
 import { readFileSync, writeFileSync, existsSync } from 'node:fs'
@@ -55,21 +55,31 @@ const isolationHeaders = {
 }
 
 // https://vite.dev/config/
-export default defineConfig({
+export default defineConfig(({ mode }) => {
+  // Web demo mode: VITE_XFACTOR_DEMO=1 (via .env.demo / --mode demo, or
+  // the deployment's env) produces the feature-limited demo build. The
+  // flag is stamped into the bundle, the document title, and the
+  // service-worker cache name so a demo deploy can never be mistaken
+  // for — or served from the cache of — the full build.
+  const demoBuild = loadEnv(mode, process.cwd(), '').VITE_XFACTOR_DEMO === '1'
+  const swVersion = demoBuild ? `${packageVersion}-demo` : packageVersion
+  return {
   define: {
     __XFACTOR_VERSION__: JSON.stringify(buildStamp.version),
     __XFACTOR_BUILD__: JSON.stringify(buildStamp.build),
     __XFACTOR_COMMIT__: JSON.stringify(buildStamp.commit),
     __XFACTOR_BUILD_DATE__: JSON.stringify(buildStamp.date),
+    __XFACTOR_DEMO__: JSON.stringify(demoBuild),
   },
   plugins: [
     react(),
     {
       name: 'xfactor-version-stamp',
       transformIndexHtml(html) {
-        return html
+        const stamped = html
           .replaceAll('__XFACTOR_VERSION__', buildStamp.version)
           .replaceAll('__XFACTOR_BUILD__', buildStamp.build)
+        return demoBuild ? stamped.replaceAll('Controlled Chaos', 'Web Demo') : stamped
       },
     },
     {
@@ -80,7 +90,7 @@ export default defineConfig({
       closeBundle() {
         const swPath = resolve(__dirname, 'dist/sw.js')
         if (!existsSync(swPath)) return
-        const stamped = readFileSync(swPath, 'utf8').replaceAll('__XFACTOR_VERSION__', packageVersion)
+        const stamped = readFileSync(swPath, 'utf8').replaceAll('__XFACTOR_VERSION__', swVersion)
         writeFileSync(swPath, stamped)
       },
     },
@@ -105,4 +115,5 @@ export default defineConfig({
       },
     },
   },
+  }
 })

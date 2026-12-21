@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, AppWindow, Archive, Boxes, Command, Crosshair, Download, ExternalLink, FileText, Flame,
-  FolderMinus, FolderPlus, Grip, Hammer, History, Image, Layers3, Link2, Music, Plus, Radio,
+  FolderMinus, FolderPlus, Grip, Hammer, History, Image, Layers3, Link2, Music, Play, Plus, Radio,
   RotateCcw, Save, Search, Shuffle, Sparkles, Star, TerminalSquare, Trash2, Undo2, Upload, Video, WifiOff, X, Zap,
   Check, Code2, Eye, EyeOff, SlidersHorizontal, ArrowRightLeft, FolderTree, Globe2, Settings
 } from 'lucide-react';
@@ -25,6 +25,14 @@ import { createDragSession, rotatedCardBoundsPct, type DragSession } from './dra
 import { useCommittedField } from './commitField';
 import { validateAccountInput } from './accountValidation';
 import { APP_VERSION, BUILD_LABEL } from './buildInfo';
+import {
+  DEMO_COPY, DEMO_SAMPLE_INCIDENT_ID, IS_DEMO, canCreateDemoUserItems, canRestoreDemoUserItem,
+  demoQuotaState, demoTip, demoTipForView, dismissDemoTip, isDemoSeedEntity, isSurfaceLocked,
+  loadDismissedDemoTips, resetDemoTips, shouldSeedDemoWorkspace, type DemoTipId,
+} from './demo';
+import { createDemoSeedWorkspace } from './demoSeed';
+import DemoSampleProject from './DemoSampleProject';
+import { DemoAccountNotice, DemoBanner, DemoLimitPrompt, DemoTag, DemoTipPopup, LockedRoom, type DemoLimitPromptState } from './DemoChrome';
 import { loadSeenWhatsNewVersion, markWhatsNewSeen, shouldShowWhatsNew, whatsNewFor } from './whatsNew';
 import { safeGetItem } from './safeStorage';
 import { LazyRoom } from '../components/RoomErrorBoundary';
@@ -70,7 +78,7 @@ import { captureStudioSnapshot, flushStudioAutosaves, restoreStudioSnapshot, stu
 import './xfactor.css';
 import './motion.css';
 
-type View = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'trash' | 'fabrix' | 'files' | 'browser' | 'terminal' | 'settings';
+type View = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'trash' | 'fabrix' | 'files' | 'browser' | 'terminal' | 'settings' | 'sample';
 
 type VaultCategory = 'all'|'browser'|'code'|'images'|'media'|'links'|'studio'|'files';
 
@@ -97,7 +105,12 @@ export default function ChaosDeck() {
   const [whatsNewOpen, setWhatsNewOpen] = useState(() => shouldShowWhatsNew({ hadWorkspace: hadWorkspaceAtBoot, seenVersion: loadSeenWhatsNewVersion(), currentVersion: APP_VERSION }));
   useEffect(() => { if (!hadWorkspaceAtBoot) markWhatsNewSeen(APP_VERSION); }, [hadWorkspaceAtBoot]);
   const [initialLoad] = useState(loadWorkspaceWithRecovery);
-  const [ws, setWs] = useState<WorkspaceState>(initialLoad.workspace);
+  const [ws, setWs] = useState<WorkspaceState>(() => shouldSeedDemoWorkspace({
+    demo: IS_DEMO,
+    hadWorkspace: hadWorkspaceAtBoot,
+    hasRecovery: Boolean(initialLoad.recovery),
+    workspace: initialLoad.workspace,
+  }) ? createDemoSeedWorkspace() : initialLoad.workspace);
   const [recovery, setRecovery] = useState<WorkspaceRecovery | undefined>(initialLoad.recovery);
   const [syncConflict, setSyncConflict] = useState<{ remote: WorkspaceState | null; serverUpdatedAt: string | null } | null>(null);
   const [importPreview, setImportPreview] = useState<{ backup: FullBackup; preview: BackupPreview } | null>(null);
@@ -105,6 +118,10 @@ export default function ChaosDeck() {
   const dirtyRef = useRef(new Map<string, number>());
   const [view, setView] = useState<View>('deck');
   const [studio, setStudio] = useState(false);
+  const [labLockedOpen, setLabLockedOpen] = useState(false);
+  const [demoLimitPrompt, setDemoLimitPrompt] = useState<DemoLimitPromptState | null>(null);
+  const [dismissedDemoTips, setDismissedDemoTips] = useState<DemoTipId[]>(() => IS_DEMO ? loadDismissedDemoTips() : []);
+  const [activeDemoTipId, setActiveDemoTipId] = useState<DemoTipId | null>(null);
   const [palette, setPalette] = useState(false);
   const [account, setAccount] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState('');
@@ -254,6 +271,10 @@ export default function ChaosDeck() {
     const text = shareCaptureText(share);
     window.history.replaceState(null, '', window.location.pathname);
     if (!text) return;
+    if (IS_DEMO && ws.demoWorkspace && !canCreateDemoUserItems(ws, 1)) {
+      setDemoLimitPrompt({ title: DEMO_COPY.quotaFullTitle, body: DEMO_COPY.quotaFullBody });
+      return;
+    }
     setWs(prev => {
       const next: WorkspaceState = { ...prev, signals: [newSignal(text, share.url ? 'link' : 'spark', prev.selectedIncidentId), ...prev.signals], activity: [event('signal', 'Captured from a share', prev.selectedIncidentId), ...prev.activity] };
       return normalizeWorkspace(next) ?? next;
@@ -283,7 +304,9 @@ export default function ChaosDeck() {
     const id=ws.selectedIncidentId;
     setSelectedIds(prev => id ? (prev.includes(id) ? prev : [id]) : (prev.length ? [] : prev));
   }, [ws.selectedIncidentId]);
-  useEffect(() => { void initAuth(); }, [initAuth]);
+  // Demo mode never initializes auth or sync: a demo session must not
+  // read or write a real cloud workspace (see demo.ts).
+  useEffect(() => { if (!IS_DEMO) void initAuth(); }, [initAuth]);
   useEffect(() => {
     const generation = ++syncGeneration.current;
     syncReady.current = false;
@@ -291,7 +314,7 @@ export default function ChaosDeck() {
     syncConflictRef.current = null;
     setSyncConflict(null);
     if (syncTimer.current) { window.clearTimeout(syncTimer.current); syncTimer.current = null; }
-    if (!authUser) return;
+    if (IS_DEMO || !authUser) return;
     const adapter = new SupabaseWorkspaceSyncAdapter(authUser.id);
     void adapter.pull().then(result => {
       if (syncGeneration.current !== generation) return;
@@ -317,7 +340,7 @@ export default function ChaosDeck() {
     });
   }, [authUser?.id]);
   useEffect(() => {
-    if (!canPushWorkspace({ signedIn: authUser !== null, syncReady: syncReady.current, conflictPending: Boolean(syncConflictRef.current) }) || !authUser) return;
+    if (IS_DEMO || !canPushWorkspace({ signedIn: authUser !== null, syncReady: syncReady.current, conflictPending: Boolean(syncConflictRef.current) }) || !authUser) return;
     const generation = syncGeneration.current;
     const ownerId = authUser.id;
     if (syncTimer.current) window.clearTimeout(syncTimer.current);
@@ -409,6 +432,7 @@ export default function ChaosDeck() {
     gcSpatialOffsets(valid);
   }, [ws.incidents, ws.piles, ws.signals, ws.assets, ws.activity]);
   useEffect(()=>{
+    if (IS_DEMO && ws.demoWorkspace) return;
     const boards=loadBoards();
     if(!boards.length)return;
     setWs(prev=>{
@@ -436,7 +460,7 @@ export default function ChaosDeck() {
   },[]);
   // First-run tutorial (M8): auto-open once, like the DOM version did.
   useEffect(() => {
-    if (!tutorialCompleted() && !navigator.webdriver) {
+    if (!IS_DEMO && !tutorialCompleted() && !navigator.webdriver) {
       const t = window.setTimeout(() => setTutorialOpen(true), 650);
       return () => window.clearTimeout(t);
     }
@@ -449,6 +473,7 @@ export default function ChaosDeck() {
   }, []);
 
   function openStudio() {
+    if (isSurfaceLocked('lab')) { setLabLockedOpen(true); return; }
     studioSnapshotRef.current = captureStudioSnapshot();
     setStudio(true);
   }
@@ -632,6 +657,75 @@ export default function ChaosDeck() {
     }),[ws,vaultArchived,vaultQuery,vaultCategory]);
   // Spatial display mode is an OS-level presentation state. Incident layouts remain scoped separately.
   const plasma = usePlasmaMode('global');
+  const demoWorkspace = IS_DEMO && ws.demoWorkspace === true;
+  const demoQuota = useMemo(() => demoQuotaState(ws), [ws]);
+
+  function showDemoQuotaPrompt() {
+    setDemoLimitPrompt({ title: DEMO_COPY.quotaFullTitle, body: DEMO_COPY.quotaFullBody });
+  }
+  function guardDemoCreation(count = 1): boolean {
+    if (!demoWorkspace) return true;
+    if (canCreateDemoUserItems(ws, count)) return true;
+    showDemoQuotaPrompt();
+    return false;
+  }
+  function guardDemoRestore(kind: 'incident' | 'signal' | 'pile' | 'asset' | 'layout', id: string): boolean {
+    if (!demoWorkspace) return true;
+    if (canRestoreDemoUserItem(ws, kind, id)) return true;
+    showDemoQuotaPrompt();
+    return false;
+  }
+  function guardSeededContent(entity: { demoSeed?: boolean } | undefined): boolean {
+    if (!demoWorkspace || !isDemoSeedEntity(entity)) return false;
+    setNotice(DEMO_COPY.seededLocked);
+    return true;
+  }
+  function resetDemoData() {
+    if (!demoWorkspace) return;
+    setConfirmRequest({
+      title: 'RESET DEMO DATA?',
+      body: 'This restores the seeded demo workspace and removes items you added during this demo. Seeded play state (dragged cards, checked demo tasks, favorites) also resets. Your real workspace is not touched because this browser is in the seeded demo workspace.',
+      confirmLabel: 'RESET DEMO',
+      onConfirm: () => {
+        const seeded = createDemoSeedWorkspace();
+        setWs(seeded);
+        setSelectedIds([DEMO_SAMPLE_INCIDENT_ID]);
+        setDemoLimitPrompt(null);
+        setView('deck');
+        setSuccess('DEMO DATA RESET — SEEDED WORKSPACE RESTORED');
+      },
+    });
+  }
+  function openDemoTips() {
+    setActiveDemoTipId(demoTipForView(view).id);
+  }
+  function dismissActiveDemoTip() {
+    if (!activeDemoTipId) return;
+    const dismissed = dismissDemoTip(activeDemoTipId);
+    setDismissedDemoTips(dismissed);
+    if (activeDemoTipId === 'welcome') {
+      const pageTip = demoTipForView(view);
+      setActiveDemoTipId(pageTip.id !== 'welcome' && !dismissed.includes(pageTip.id) ? pageTip.id : null);
+    } else {
+      setActiveDemoTipId(null);
+    }
+  }
+  function resetAllDemoTips() {
+    setDismissedDemoTips(resetDemoTips());
+    setActiveDemoTipId('welcome');
+  }
+  useEffect(() => {
+    if (!IS_DEMO || studio || activeDemoTipId) return;
+    const timer = window.setTimeout(() => {
+      if (!dismissedDemoTips.includes('welcome')) {
+        setActiveDemoTipId('welcome');
+        return;
+      }
+      const pageTip = demoTipForView(view);
+      if (!dismissedDemoTips.includes(pageTip.id)) setActiveDemoTipId(pageTip.id);
+    }, 450);
+    return () => window.clearTimeout(timer);
+  }, [view, dismissedDemoTips, activeDemoTipId, studio]);
 
   function patch(recipe:(draft:WorkspaceState)=>WorkspaceState) {
     setWs(prev => {
@@ -674,6 +768,7 @@ export default function ChaosDeck() {
   function performUndo() {
     const entry = peekUndo(undoStack);
     if (!entry) { setNotice('NOTHING TO UNDO'); return; }
+    if (entry.action.type === 'restore-entity' && !guardDemoRestore(entry.action.kind, entry.action.entityId)) return;
     setUndoStack(prev => popUndo(prev).stack);
     if (entry.action.type === 'restore-entity') {
       const action = entry.action;
@@ -875,17 +970,21 @@ export default function ChaosDeck() {
     if (layout.windows) setWindowSession(prev => ({ ...prev, windows: applyLayoutWindowRects(prev.windows, layout.windows) }));
   }
   function renameLayout(id:string,name:string) {
+    if (guardSeededContent(ws.savedLayouts.find(l => l.id === id))) return;
     const trimmed=name.trim(); if(!trimmed)return;
     patch(p=>({...p,savedLayouts:p.savedLayouts.map(l=>l.id===id?{...l,name:trimmed.slice(0,120),updatedAt:Date.now()}:l)}));
   }
   function attachAsset(assetId:string,incidentId:string) {
+    if (guardSeededContent(ws.assets.find(a => a.id === assetId))) return;
     patch(p=>({...p,assets:p.assets.map(a=>a.id===assetId?{...a,incidentId,updatedAt:Date.now()}:a),activity:[event('asset','Attached material to incident',incidentId),...p.activity]}));
   }
   function detachAsset(assetId:string) {
+    if (guardSeededContent(ws.assets.find(a => a.id === assetId))) return;
     patch(p=>({...p,assets:p.assets.map(a=>a.id===assetId?{...a,incidentId:undefined,updatedAt:Date.now()}:a)}));
   }
   function deleteLayout(id:string){
     const layout=ws.savedLayouts.find(l=>l.id===id); if(!layout)return;
+    if (guardSeededContent(layout)) return;
     requestDestructive({
       title:'FORGET THIS LAYOUT?',
       body:`${layout.name} moves to Trash for 30 days. Undo restores it, and its Tape entry can restore it later.`,
@@ -894,23 +993,27 @@ export default function ChaosDeck() {
     });
   }
   function addIncident(name?:string) {
+    if (!guardDemoCreation(1)) return;
     const incident=newIncident(name);
     patch(p=>({...p,incidents:[...p.incidents,incident],positions:{...p.positions,[incident.id]:{x:34,y:24,rotation:-1.4}},selectedIncidentId:incident.id,activity:[event('incident',`Created ${incident.name}`,incident.id),...p.activity]}));
     setSelectedIds([incident.id]); setView('deck');
   }
   function markDirty(id:string){ dirtyRef.current.set(id, Date.now()); }
   function updateIncident(id:string, changes:Partial<Incident>) {
+    if (guardSeededContent(ws.incidents.find(i => i.id === id))) return;
     markDirty(id);
     // Commits only (M2): fields call this on blur/Enter/debounce, and
     // repeated edits coalesce into one Tape event per editing session.
     patch(p=>({...p,incidents:p.incidents.map(i=>i.id===id?{...i,...changes,updatedAt:Date.now()}:i),activity:appendCoalescedIncidentEdit(p.activity,id)}));
   }
   function archiveIncident(id:string) {
+    if (guardSeededContent(ws.incidents.find(i => i.id === id))) return;
     patch(p=>({...p,incidents:p.incidents.map(i=>i.id===id?{...i,archived:true,updatedAt:Date.now()}:i),selectedIncidentId:p.selectedIncidentId===id?undefined:p.selectedIncidentId,activity:[event('incident','Archived incident',id),...p.activity]}));
     setSelectedIds(prev=>prev.filter(x=>x!==id));
   }
   function removeIncident(id:string) {
     const incident=ws.incidents.find(i=>i.id===id); if(!incident)return;
+    if (guardSeededContent(incident)) return;
     requestDestructive({
       title:'DELETE THIS INCIDENT?',
       body:`${incident.name} moves to Trash for 30 days with its position, relations, pile membership, signals, and assets intact. Undo restores it in place; after 30 days it is permanently removed.`,
@@ -923,6 +1026,7 @@ export default function ChaosDeck() {
     });
   }
   function deleteSignal(signal:Signal) {
+    if (guardSeededContent(signal)) return;
     requestDestructive({
       title:'DELETE THIS SIGNAL?',
       body:'The signal moves to Trash for 30 days. Undo restores it, and its Tape entry can restore it later.',
@@ -931,16 +1035,19 @@ export default function ChaosDeck() {
     });
   }
   function restoreFromTape(kind:'incident'|'pile'|'signal'|'asset'|'layout',id:string) {
+    if (!guardDemoRestore(kind, id)) return;
     patch(p=>restoreEntity(p,kind,id));
     setSuccess('RESTORED FROM TRASH');
   }
-  function addCapture(type:SignalType='spark',textOverride?:string,dueAt?:number) {
-    const text=(textOverride??capture).trim(); if(!text)return;
+  function addCapture(type:SignalType='spark',textOverride?:string,dueAt?:number): boolean {
+    const text=(textOverride??capture).trim(); if(!text)return false;
+    if (!guardDemoCreation(1)) return false;
     // Command Deck tasks land on the focused incident (Phase 4);
     // Hotwire captures keep the single-selection routing.
     const incidentId = dueAt !== undefined ? chosen?.id : (selectedIds.length===1?selectedIds[0]:undefined);
     patch(p=>({...p,signals:[newSignal(text,type,incidentId,dueAt),...p.signals],activity:[event('signal',`Captured ${type}${incidentId?' into incident':''}${dueAt?` due ${dueLabel(dueAt)}`:''}`,incidentId),...p.activity]}));
     if(!textOverride)setCapture('');
+    return true;
   }
   /** Resolve an incident name fuzzily (Command Deck 2.0); null when nothing matches. */
   function resolveIncidentByName(name:string): Incident | null {
@@ -964,6 +1071,7 @@ export default function ChaosDeck() {
     setPalette(false);
     setPaletteError(null);
     if (existing) { setNotice(`${a.name} + ${b.name} ALREADY PILED IN ${existing.name}`); setView('piles'); return; }
+    if (!guardDemoCreation(1)) return;
     const pile = newPile(`${a.name} + ${b.name}`.slice(0, 60));
     patch(p=>({...p,piles:[pile,...p.piles],incidents:p.incidents.map(i=>(i.id===a.id||i.id===b.id)&&!i.pileIds.includes(pile.id)?{...i,pileIds:[...i.pileIds,pile.id],updatedAt:Date.now()}:i),activity:[event('pile',`Piled ${a.name} with ${b.name}`),...p.activity]}));
     noteCommandUse(`pile ${a.name} with ${b.name}`);
@@ -974,6 +1082,11 @@ export default function ChaosDeck() {
     setCommandHistory(recordCommandUse(label));
   }
   function updateSignal(id:string,changes:Partial<Signal>){
+    const signal = ws.signals.find(s => s.id === id);
+    if (demoWorkspace && isDemoSeedEntity(signal)) {
+      const allowedPlayState = Object.keys(changes).every(key => key === 'done' || key === 'completedAt' || key === 'pinned');
+      if (!allowedPlayState) { setNotice(DEMO_COPY.seededLocked); return; }
+    }
     markDirty(id);
     // Completion time drives the "loops closed today" metric (M4):
     // stamp it when a task closes, clear it when it reopens.
@@ -986,6 +1099,7 @@ export default function ChaosDeck() {
   }
   function createPileFromSelection() {
     if(!selectedIds.length)return;
+    if (!guardDemoCreation(1)) return;
     const pile=newPile(selectedIds.length>1?'SELECTED DAMAGE':'NEW PILE');
     patch(p=>({...p,piles:[pile,...p.piles],incidents:p.incidents.map(i=>selectedIds.includes(i.id)&&!i.pileIds.includes(pile.id)?{...i,pileIds:[...i.pileIds,pile.id]}:i),activity:[event('pile',`Created ${pile.name} with ${selectedIds.length} incident(s)`),...p.activity]}));
     setView('piles');
@@ -993,6 +1107,7 @@ export default function ChaosDeck() {
   function togglePile(id:string) { patch(p=>({...p,piles:p.piles.map(x=>x.id===id?{...x,collapsed:!x.collapsed}:x)})); }
   function removePile(id:string) {
     const pile=ws.piles.find(p=>p.id===id); if(!pile)return;
+    if (guardSeededContent(pile)) return;
     requestDestructive({
       title:'REMOVE THIS PILE?',
       body:`${pile.name} moves to Trash for 30 days. Its incidents keep their membership, so undo restores the pile exactly.`,
@@ -1003,13 +1118,21 @@ export default function ChaosDeck() {
   function toggleIncidentPile(incidentId:string,pileId:string){patch(p=>({...p,incidents:p.incidents.map(i=>i.id===incidentId?{...i,pileIds:i.pileIds.includes(pileId)?i.pileIds.filter(x=>x!==pileId):[...i.pileIds,pileId],updatedAt:Date.now()}:i)}));}
   function addAssetDraft() {
     const name=assetDraft.trim(); if(!name)return;
+    if (!guardDemoCreation(1)) return;
     const url=safeUrl(name); const kind = url ? 'link' : 'other';
     patch(p=>({...p,assets:[newAsset(name,kind,url,chosen?.id,'reference'),...p.assets],activity:[event('asset',`Vaulted ${name}`,chosen?.id),...p.activity]}));
     setAssetDraft('');
   }
   async function ingestFiles(files:FileList|null){
     if(!files?.length)return;
-    for(const file of Array.from(files)){
+    const allFiles = Array.from(files);
+    let filesToImport = allFiles;
+    if (demoWorkspace) {
+      const remaining = demoQuota.remaining;
+      if (remaining <= 0) { showDemoQuotaPrompt(); if(fileRef.current)fileRef.current.value=''; return; }
+      filesToImport = allFiles.slice(0, remaining);
+    }
+    for(const file of filesToImport){
       const id=crypto.randomUUID(), blobKey=`file-${id}`;
       try{
         await putAssetBlob(blobKey,file);
@@ -1018,9 +1141,22 @@ export default function ChaosDeck() {
         patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset',`Imported file ${file.name}`,chosen?.id),...p.activity]}));
       }catch(err){console.error(err);setNotice(`COULD NOT VAULT ${file.name} — ${assetStoreErrorMessage(err)}`);}
     }
+    if (demoWorkspace && filesToImport.length < allFiles.length) {
+      setNotice(`DEMO QUOTA — IMPORTED ${filesToImport.length} OF ${allFiles.length} FILES`);
+      showDemoQuotaPrompt();
+    }
     if(fileRef.current)fileRef.current.value='';
   }
+  function patchAsset(asset:Asset, changes:Partial<Asset>) {
+    if (demoWorkspace && isDemoSeedEntity(asset)) {
+      const allowedPlayState = Object.keys(changes).every(key => key === 'favorite');
+      if (!allowedPlayState) { setNotice(DEMO_COPY.seededLocked); return; }
+    }
+    markDirty(asset.id);
+    patch(p=>({...p,assets:p.assets.map(x=>x.id===asset.id?{...x,...changes,updatedAt:Date.now()}:x)}));
+  }
   function deleteAsset(asset:Asset){
+    if (guardSeededContent(asset)) return;
     requestDestructive({
       title:'DELETE THIS ASSET?',
       body:`${asset.name} moves to Trash for 30 days${asset.blobKey?' with its Vault file kept':''}. Undo restores it; permanent removal after 30 days deletes the file too.`,
@@ -1055,6 +1191,14 @@ export default function ChaosDeck() {
   }
   async function importBackup(file?:File){
     if(!file)return;
+    if (demoWorkspace) {
+      setDemoLimitPrompt({
+        title: 'BACKUP RESTORE IS OFF IN THE SEEDED DEMO',
+        body: 'Restoring a backup would replace the seeded demo workspace. Export remains available, and the full build or desktop app can restore backups without the demo limits.',
+      });
+      if(importRef.current)importRef.current.value='';
+      return;
+    }
     try{
       const parsed=parseBackup(await file.text());
       if(!parsed.ok){ setNotice(`BACKUP REJECTED — ${parsed.error.toUpperCase()}`); return; }
@@ -1162,7 +1306,7 @@ export default function ChaosDeck() {
     stack: () => command('Stack It'),
     newIncident: name => { addIncident(name); setPalette(false); setPaletteError(null); },
     capture: (text, signalType, dueAt) => {
-      addCapture(signalType, text, dueAt);
+      if (!addCapture(signalType, text, dueAt)) return;
       noteCommandUse(dueAt ? `task ${text} due ${dueLabel(dueAt)}` : `${signalType} ${text}`);
       setPalette(false); setPaletteQuery(''); setPaletteError(null); setView('signal');
       if (dueAt) setSuccess(`TASK DUE ${dueLabel(dueAt)}${chosen?` ON ${chosen.name}`:''}`);
@@ -1239,41 +1383,44 @@ export default function ChaosDeck() {
     if (win.kind === 'blackbox') {
       const incident = liveIncidents(ws).find(i => i.id === win.incidentId);
       if (!incident) return <div className="xf-window-empty">THIS INCIDENT IS IN TRASH OR GONE. <button onClick={()=>setView('trash')}>OPEN TRASH</button></div>;
-      return <Blackbox key={incident.id} chosen={incident} ws={ws} onChange={updateIncident} onEditDirty={markDirty} onArchive={archiveIncident} onDelete={removeIncident} onSignal={updateSignal} onAddSignal={(type,text)=>addCapture(type,text)} onToggleRelation={toggleRelation} onNavigate={target=>{if(target==='lab')openStudio();else setView(target);}} onAttach={assetId=>attachAsset(assetId,incident.id)} onDetach={detachAsset}/>;
+      return <Blackbox key={incident.id} chosen={incident} ws={ws} onChange={updateIncident} onEditDirty={markDirty} onArchive={archiveIncident} onDelete={removeIncident} onSignal={updateSignal} onAddSignal={(type,text)=>addCapture(type,text)} onToggleRelation={toggleRelation} onNavigate={target=>{if(target==='lab')openStudio();else setView(target);}} onAttach={assetId=>attachAsset(assetId,incident.id)} onDetach={detachAsset} onOpenSample={IS_DEMO ? ()=>setView('sample') : undefined}/>;
     }
     if (win.kind === 'signal') {
       const signals = liveSignals(ws).slice(0, 14);
-      return <div className="xf-window-list">{signals.length===0?<p>NO SIGNAL YET — HOTWIRE IS WAITING.</p>:signals.map(s=><div className="xf-window-row" key={s.id}><button aria-label={s.done?'Reopen':'Mark done'} onClick={()=>updateSignal(s.id,{done:!s.done})}>{s.done?<Check size={11}/>:<span className={`sig-dot ${s.type}`}/>}</button><span>{s.text}{s.dueAt?` · DUE ${dueLabel(s.dueAt)}`:''}</span><small>{s.type.toUpperCase()}</small></div>)}<button className="xf-view-all" onClick={()=>setView('signal')}>OPEN SIGNAL ROOM</button></div>;
+      return <div className="xf-window-list">{signals.length===0?<p>NO SIGNAL YET — HOTWIRE IS WAITING.</p>:signals.map(s=><div className="xf-window-row" key={s.id}><button aria-label={s.done?'Reopen':'Mark done'} onClick={()=>updateSignal(s.id,{done:!s.done})}>{s.done?<Check size={11}/>:<span className={`sig-dot ${s.type}`}/>}</button><span>{s.text}{s.dueAt?` · DUE ${dueLabel(s.dueAt)}`:''}</span><small>{s.type.toUpperCase()} {s.demoSeed && <DemoTag/>}</small></div>)}<button className="xf-view-all" onClick={()=>setView('signal')}>OPEN SIGNAL ROOM</button></div>;
     }
     if (win.kind === 'tape') {
       return <div className="xf-window-list">{ws.activity.slice(0,14).map(a=>{const restorable=a.entityKind&&a.entityId&&isEntityTrashed(ws,a.entityKind,a.entityId);return <div className="xf-window-row" key={a.id}><span>{a.label}</span><small>{relative(a.createdAt)} AGO</small>{restorable&&<button onClick={()=>restoreFromTape(a.entityKind!,a.entityId!)}>RESTORE</button>}</div>;})}<button className="xf-view-all" onClick={()=>setView('tape')}>OPEN TAPE</button></div>;
     }
     const assets = liveAssets(ws).filter(a=>!a.archived).slice(0, 14);
-    return <div className="xf-window-list">{assets.length===0?<p>VAULT IS EMPTY.</p>:assets.map(a=><div className="xf-window-row" key={a.id}><span>{a.name}</span><small>{a.kind.toUpperCase()}</small></div>)}<button className="xf-view-all" onClick={()=>setView('vault')}>OPEN VAULT</button></div>;
+    return <div className="xf-window-list">{assets.length===0?<p>VAULT IS EMPTY.</p>:assets.map(a=><div className="xf-window-row" key={a.id}><span>{a.name}</span><small>{a.kind.toUpperCase()} {a.demoSeed && <DemoTag/>}</small></div>)}<button className="xf-view-all" onClick={()=>setView('vault')}>OPEN VAULT</button></div>;
   }
 
   if (studio) return <div className={`xf-studio-shell ${plasma.mode==='plasma'?'xf-plasma-mode':plasma.mode==='matter'?'xf-matter-mode':''} ${plasma.transitioning?'xf-spatial-transition':''}`}>{plasma.transitioning&&<div className="xf-spatial-transition-mask"><b>RECASTING MATERIAL</b><span>{plasma.mode.toUpperCase()} → {(plasma.targetMode??plasma.mode).toUpperCase()}</span><small>DIRECT MATERIAL RECAST · CONTENT STAYS LIVE</small></div>}<button className="xf-studio-exit" onClick={requestStudioExit}><X size={15}/> EXIT LAB</button><LazyRoom label="DESIGN LAB" load={() => import('../modules/studio')} fallback={<DeferredRoom label="DESIGN LAB"/>}>{Studio=><Studio active plasma={plasma} onBundle={(firstId,secondId)=>linkBundle('studio',firstId,secondId)} bundleLabel={id=>bundleBadge(ws,'studio',id)}/>}</LazyRoom>{studioExitPrompt&&<Dialog label="Leave Design Lab?" role="alertdialog" onBackdropMouseDown={()=>setStudioExitPrompt(false)}><div className="palette-divider">LEAVE DESIGN LAB?</div><p>You changed Design Lab work this session. Drafts autosave as you work — Save flushes the last autosaves and keeps everything. Discard restores the drafts exactly as they were when you opened the Lab.</p><div><button onClick={()=>void saveStudioAndExit()}>SAVE &amp; EXIT</button> <button onClick={discardStudioAndExit}>DISCARD SESSION</button> <button onClick={()=>setStudioExitPrompt(false)}>STAY</button></div></Dialog>}</div>;
 
-  return <div className={`xf-root ${plasma.mode === 'plasma' ? `xf-plasma-mode plasma-${plasma.look}` : plasma.mode === 'matter' ? `xf-matter-mode matter-${plasma.look}` : ''} ${plasma.transitioning ? 'xf-spatial-transition' : ''}`}>
+  return <div className={`xf-root ${IS_DEMO ? 'xf-demo' : ''} ${plasma.mode === 'plasma' ? `xf-plasma-mode plasma-${plasma.look}` : plasma.mode === 'matter' ? `xf-matter-mode matter-${plasma.look}` : ''} ${plasma.transitioning ? 'xf-spatial-transition' : ''}`}>
+    {IS_DEMO && <DemoBanner demoWorkspace={demoWorkspace} quotaUsed={demoWorkspace ? demoQuota.used : undefined} quotaLimit={demoWorkspace ? demoQuota.limit : undefined} onOpenSample={()=>setView('sample')} onOpenTips={openDemoTips} onResetDemo={resetDemoData}/>}
     <div className="xf-noise"/><div className="xf-scan"/>{plasma.transitioning&&<div className="xf-spatial-transition-mask"><b>RECASTING MATERIAL</b><span>{plasma.mode.toUpperCase()} → {(plasma.targetMode??plasma.mode).toUpperCase()}</span><small>DIRECT MATERIAL RECAST · CONTENT STAYS LIVE</small></div>}
     {persistenceError&&<div className="xf-system-alert fatal" role="alert" aria-live="assertive">LOCAL STORAGE IS UNAVAILABLE — WORKSPACE METADATA MAY NOT SURVIVE A RELOAD.</div>}
     {recovery&&<div className="xf-system-alert fatal" role="alert">A DAMAGED WORKSPACE WAS FOUND AND QUARANTINED BEFORE ANYTHING WAS OVERWRITTEN. YOUR ORIGINAL DATA IS PRESERVED{recovery.quarantineKey?` AT ${recovery.quarantineKey}`:' IN MEMORY FOR THIS SESSION'}. <button onClick={()=>downloadText('xfactor-os-quarantined-workspace.json',recovery.raw)}>EXPORT QUARANTINED DATA</button> <button onClick={attemptQuarantineRestore}>ATTEMPT RESTORE</button> <button onClick={()=>{dismissQuarantine(recovery.quarantineKey);setRecovery(undefined);}}>DISMISS</button></div>}
     {syncConflict&&<div className="xf-system-alert" role="alert">REMOTE CHANGED SINCE YOU LOADED — ANOTHER SESSION SAVED NEWER WORK{syncConflict.remote?` (${syncConflict.remote.incidents.length} INCIDENTS, ${syncConflict.remote.assets.length} ASSETS REMOTE VS ${ws.incidents.length} / ${ws.assets.length} HERE)`:''}. NOTHING HAS BEEN OVERWRITTEN. <button onClick={()=>resolveConflict('keep-mine')}>KEEP MINE</button> <button onClick={()=>resolveConflict('take-remote')}>TAKE REMOTE</button> <button onClick={()=>resolveConflict('merge')}>MERGE</button></div>}
     {cloudError&&<div className="xf-system-alert">CLOUD SYNC IS OFFLINE — LOCAL WORK CONTINUES SAFELY.</div>}
     {swUpdateReady&&<div className="xf-system-alert" role="status">NEW VERSION READY — RELOAD WHEN YOU ARE BETWEEN EDITS. NOTHING RELOADS ON ITS OWN. <button onClick={applySwUpdate}>RELOAD NOW</button> <button onClick={()=>setSwUpdateReady(false)}>LATER</button></div>}
-    {shouldShowInstallPrompt({hasPromptEvent:installPromptEvent!==null,dismissed:installDismissed,standalone:isStandaloneDisplay()})&&<div className="xf-system-alert" role="status">INSTALL xFactor.OS AS AN APP — OFFLINE SHELL, SHARE TARGET, AND BACKUP FILE HANDLING INCLUDED. <button onClick={()=>{const promptEvent=installPromptEvent;setInstallPromptEvent(null);if(promptEvent)void promptEvent.prompt();}}>INSTALL</button> <button onClick={()=>{dismissInstallPrompt();setInstallDismissed(true);}}>NOT NOW</button></div>}
+    {!IS_DEMO&&shouldShowInstallPrompt({hasPromptEvent:installPromptEvent!==null,dismissed:installDismissed,standalone:isStandaloneDisplay()})&&<div className="xf-system-alert" role="status">INSTALL xFactor.OS AS AN APP — OFFLINE SHELL, SHARE TARGET, AND BACKUP FILE HANDLING INCLUDED. <button onClick={()=>{const promptEvent=installPromptEvent;setInstallPromptEvent(null);if(promptEvent)void promptEvent.prompt();}}>INSTALL</button> <button onClick={()=>{dismissInstallPrompt();setInstallDismissed(true);}}>NOT NOW</button></div>}
     <ToastStack toasts={toasts} onDismiss={dismissToast}/>
+    {IS_DEMO && demoLimitPrompt && <DemoLimitPrompt prompt={demoLimitPrompt} quotaUsed={demoWorkspace ? demoQuota.used : undefined} quotaLimit={demoWorkspace ? demoQuota.limit : undefined} onClose={()=>setDemoLimitPrompt(null)} onResetDemo={demoWorkspace ? resetDemoData : undefined}/>}
+    {IS_DEMO && activeDemoTipId && !demoLimitPrompt && <DemoTipPopup tip={demoTip(activeDemoTipId)} onDismiss={dismissActiveDemoTip} onResetTips={resetAllDemoTips}/>}
     {whatsNewOpen&&whatsNewFor(APP_VERSION)&&<Dialog label={whatsNewFor(APP_VERSION)!.headline} onBackdropMouseDown={()=>{markWhatsNewSeen(APP_VERSION);setWhatsNewOpen(false);}}><div className="palette-divider">{whatsNewFor(APP_VERSION)!.headline.toUpperCase()}</div><ul className="xf-whats-new">{whatsNewFor(APP_VERSION)!.changes.map(change=><li key={change}>{change}</li>)}</ul><div><button onClick={()=>{markWhatsNewSeen(APP_VERSION);setWhatsNewOpen(false);}}>GOT IT</button></div></Dialog>}
     {confirmRequest&&<Dialog label={confirmRequest.title} role="alertdialog" onBackdropMouseDown={()=>setConfirmRequest(null)}><div className="palette-divider">{confirmRequest.title}</div><p>{confirmRequest.body}</p><div><button onClick={()=>{const action=confirmRequest.onConfirm;setConfirmRequest(null);action();}}>{confirmRequest.confirmLabel}</button> <button onClick={()=>setConfirmRequest(null)}>CANCEL</button></div></Dialog>}
     <input ref={importRef} type="file" accept="application/json,.json" hidden onChange={e=>void importBackup(e.target.files?.[0])}/>
     <input ref={fileRef} type="file" multiple hidden onChange={e=>void ingestFiles(e.target.files)}/>
     <header className="xf-topbar">
-      <div className="xf-brand"><img src="/xfactor-m6-icon.png" alt="xFactor.OS — xFactor mask logo"/><div><b>xFACTOR.OS</b><span>// CONTROLLED CHAOS SYSTEM <i>{BUILD_LABEL}</i></span></div></div>
+      <div className="xf-brand"><img src="/xfactor-m6-icon.png" alt="xFactor.OS — xFactor mask logo"/><div><b>xFACTOR.OS</b><span>{IS_DEMO ? '// WEB DEMO — LIMITED BUILD' : '// CONTROLLED CHAOS SYSTEM'} <i>{BUILD_LABEL}</i></span></div></div>
       <div className="xf-top-status"><button aria-label="Open Signal — next-move coverage details" onClick={()=>setView('signal')}><Radio size={13}/> <CoverageReadout metrics={metrics}/></button><button title="Recorded workspace events. Open Tape for the full history." onClick={()=>setView('tape')}><Activity size={13}/> <RollingNumber value={ws.activity.length} label={`${ws.activity.length} events`}/> EVENTS</button><button className="hot" title="Incidents with derived heat above 80. Open the Floor to inspect them." onClick={()=>setView('deck')}><Flame size={13}/> {visibleIncidents.filter(i=>effectiveHeat(i,ws.signals,ws.activity)>80).length} HOT</button>{!online&&<span className="xf-offline-badge" role="status"><WifiOff size={12}/> OFFLINE — LOCAL WORK CONTINUES</span>}<button className={windowSession.enabled?'xf-windowed-on':''} aria-pressed={windowSession.enabled} title="Windowed mode: floating Blackbox/room windows over the current room (opt-in per session)" onClick={toggleWindowedMode}><AppWindow size={13}/> {windowSession.enabled?'WINDOWED':'WINDOWS'}</button></div>
       <div className="xf-spatial-zone"><small>SPATIAL ORGANIZER</small><GlobalSpatialToggle plasma={plasma}/></div>
       <button className="xf-tour-replay" data-xfactor-tour-button="true" onClick={()=>setTutorialOpen(true)}><b>?</b><span>TOUR</span></button>
       <button className="xf-help-btn" aria-label="Open command help" onClick={()=>setHelpOpen(true)}>HELP</button>
-      <button className="xf-account-btn" onClick={()=>setAccount(true)}>{authUser?authUser.email?.split('@')[0]:'LOCAL'}<span>{authUser?'SYNCED':supabaseConfigured?'SIGN IN':'LOCAL'}</span></button>
+      <button className="xf-account-btn" onClick={()=>setAccount(true)}>{IS_DEMO?'DEMO':authUser?authUser.email?.split('@')[0]:'LOCAL'}<span>{IS_DEMO?'NO SYNC':authUser?'SYNCED':supabaseConfigured?'SIGN IN':'LOCAL'}</span></button>
       <button className="xf-command" onClick={()=>{setPalette(true);setPaletteQuery('');setPaletteActive(0);}}><Command size={14}/> COMMAND <kbd>CTRL K</kbd></button>
     </header>
 
@@ -1284,22 +1431,24 @@ export default function ChaosDeck() {
       <button className={`rail-x ${view==='vault'?'active':''}`} title="Vault: files, references, code, captures, and offline browser material." onClick={()=>setView('vault')}><Archive/><small>VAULT</small></button>
       <button className={`rail-x ${view==='tape'?'active':''}`} title="Tape: append-only operational history." onClick={()=>setView('tape')}><History/><small>TAPE</small></button>
       <button className={`rail-x ${view==='trash'?'active':''}`} title="Trash: soft-deleted items, restorable for 30 days." onClick={()=>setView('trash')}><Trash2/><small>TRASH</small>{trashedEntities(ws).length>0&&<em className="rail-count-badge">{trashedEntities(ws).length}</em>}</button>
+      {IS_DEMO && <button className={`rail-x ${view==='sample'?'active':''}`} title="Signal Garden sample project: read its files and run the in-browser preview." onClick={()=>setView('sample')}><Play/><small>SAMPLE</small><em className="rail-demo-badge">DEMO</em></button>}
       <div className="rail-grow"/>
       <div className="rail-dev-label">SUITE</div>
-      <button className={`rail-x ${view==='fabrix'?'active':''}`} title="fabriX Hub, products, projects, artifacts and workflows." onClick={()=>setView('fabrix')}><Link2/><small>fabriX</small></button>
+      <button className={`rail-x ${view==='fabrix'?'active':''}`} title={isSurfaceLocked('fabrix')?'fabriX Suite: desktop feature, locked in the web demo.':'fabriX Hub, products, projects, artifacts and workflows.'} onClick={()=>setView('fabrix')}><Link2/><small>fabriX</small>{isSurfaceLocked('fabrix')&&<em className="rail-demo-badge">LOCKED</em>}</button>
       <div className="rail-dev-label">DEV</div>
-      <button className={`rail-x ${view==='files'?'active':''}`} title={isTauri()?'Experimental local file explorer.':'Files: desktop capability — the web build shows what the Windows app unlocks.'} onClick={()=>setView('files')}><FolderTree/><small>FILES</small>{!isTauri()&&<em className="rail-desktop-badge">DESKTOP</em>}</button>
-      <button className={`rail-x ${view==='browser'?'active':''}`} title="Research browser, bookmarks, capture, and Vault tools." onClick={()=>setView('browser')}><Globe2/><small>BROWSER</small></button>
-      <button className="rail-x" title="Design Lab projects and creative tools." onClick={openStudio}><Hammer/><small>LAB</small></button>
-      <button className={`rail-x ${view==='terminal'?'active':''}`} title="Project Cockpit: code, preview, terminal, Git, search, and problems." onClick={()=>setView('terminal')}><TerminalSquare/><small>BUILD</small></button>
+      <button className={`rail-x ${view==='files'?'active':''}`} title={isSurfaceLocked('files')?'Files: desktop feature, locked in the web demo.':isTauri()?'Experimental local file explorer.':'Files: desktop capability — the web build shows what the Windows app unlocks.'} onClick={()=>setView('files')}><FolderTree/><small>FILES</small>{isSurfaceLocked('files')?<em className="rail-demo-badge">LOCKED</em>:!isTauri()&&<em className="rail-desktop-badge">DESKTOP</em>}</button>
+      <button className={`rail-x ${view==='browser'?'active':''}`} title={isSurfaceLocked('browser')?'Browser: desktop feature, locked in the web demo.':'Research browser, bookmarks, capture, and Vault tools.'} onClick={()=>setView('browser')}><Globe2/><small>BROWSER</small>{isSurfaceLocked('browser')&&<em className="rail-demo-badge">LOCKED</em>}</button>
+      <button className="rail-x" title={isSurfaceLocked('lab')?'Design Lab: desktop feature, locked in the web demo.':'Design Lab projects and creative tools.'} onClick={openStudio}><Hammer/><small>LAB</small>{isSurfaceLocked('lab')&&<em className="rail-demo-badge">LOCKED</em>}</button>
+      <button className={`rail-x ${view==='terminal'?'active':''}`} title={isSurfaceLocked('terminal')?'Build Workbench + Terminal: desktop feature, locked in the web demo.':'Project Cockpit: code, preview, terminal, Git, search, and problems.'} onClick={()=>setView('terminal')}><TerminalSquare/><small>BUILD</small>{isSurfaceLocked('terminal')&&<em className="rail-demo-badge">LOCKED</em>}</button>
       <button className={`rail-x ${view==='settings'?'active':''}`} title="xFactor.OS system settings." onClick={()=>setView('settings')}><Settings/><small>SETTINGS</small></button>
     </aside>
 
-    <SpatialRoomProvider plasma={plasma} room={view}><main className="xf-main" ref={mainRef}>
+    <SpatialRoomProvider plasma={plasma} room={view === 'sample' ? 'deck' : view}><main className="xf-main" ref={mainRef}>
+      {labLockedOpen && <div className="xf-demo-lab-overlay"><LockedRoom surface="lab" onClose={()=>setLabLockedOpen(false)}/></div>}
       {view==='deck' && <>
         <section className="xf-floor-panel">
-          <div className="xf-section-head"><div><span className="kicker">THE FLOOR //</span><h1>EVERYTHING, EVERYWHERE.</h1><p>The studio after an explosion — except every piece knows exactly where it belongs.</p></div>
-            <div className="xf-floor-actions"><button onClick={saveLayout}><Save size={14}/> SAVE DAMAGE</button><button onClick={organize}><Layers3 size={14}/> STACK IT</button><button onClick={scatter}><Shuffle size={14}/> RIOT MODE</button><button className="pink" onClick={()=>addIncident()}><Plus size={14}/> THROW SOMETHING IN</button></div>
+          <div className="xf-section-head"><div><span className="kicker">THE FLOOR //</span><h1>EVERYTHING, EVERYWHERE.</h1><p>The studio after an explosion — except every piece knows exactly where it belongs.</p>{demoWorkspace && <span className="xf-demo-workspace-chip"><DemoTag/> {DEMO_COPY.seededWorkspace} · {DEMO_COPY.quotaLabel(demoQuota.used, demoQuota.limit)}</span>}</div>
+            <div className="xf-floor-actions">{IS_DEMO && <button onClick={()=>setView('sample')}><Play size={14}/> SAMPLE PROJECT</button>}<button onClick={saveLayout}><Save size={14}/> SAVE DAMAGE</button><button onClick={organize}><Layers3 size={14}/> STACK IT</button><button onClick={scatter}><Shuffle size={14}/> RIOT MODE</button><button className="pink" onClick={()=>addIncident()}><Plus size={14}/> THROW SOMETHING IN</button></div>
           </div>
           {liveLayouts(ws).length>0 && <div className="xf-layout-strip"><span>SAVED DAMAGE:</span>{liveLayouts(ws).slice(0,8).map(l=><div className="saved-layout" key={l.id}><button onClick={()=>restoreLayout(l.id)}>{l.name}</button><button title="Forget layout" aria-label={`Forget layout ${l.name}`} onClick={()=>deleteLayout(l.id)}><X size={10}/></button></div>)}{liveLayouts(ws).length>8&&<button className="xf-all-layouts-btn" onClick={()=>setLayoutsOpen(true)}>ALL LAYOUTS ({liveLayouts(ws).length})</button>}{liveLayouts(ws).length<=8&&<button className="xf-all-layouts-btn" onClick={()=>setLayoutsOpen(true)}>ALL LAYOUTS</button>}</div>}
           <div className={`xf-floor ${dragPreview?'is-dragging':''} ${longPressId?'has-long-press':''}`} ref={floorRef} onPointerMove={pointerMove} onPointerUp={pointerUp} onPointerCancel={pointerCancel}>
@@ -1307,16 +1456,16 @@ export default function ChaosDeck() {
             <div className="tape tape-a">DO NOT CLEAN THIS UP</div><div className="tape tape-b">SYSTEM ≠ ORDER</div>
             {visibleIncidents.length===0 && <div className="xf-first-run"><img className="xf-brand-art" src="/xfactor-mask.jpeg" alt="xFactor mask — pink-and-black hooded figure with X eyes and a stitched mouth"/><span>FIRST IMPACT //</span><h2>YOUR FLOOR IS EMPTY.</h2><p>Throw in a project, obsession, experiment, or problem. It becomes an Incident you can drag, pile, capture into, and tear apart without losing the underlying structure.</p><button onClick={()=>addIncident()}><Plus size={14}/> THROW IN YOUR FIRST INCIDENT</button><small>HOTWIRE captures thoughts instantly. CTRL/CMD + K opens the Command Deck.</small></div>}
             {visibleIncidents.map(s=>{const basePos=ws.positions[s.id]??{x:20,y:20,rotation:0};const pos=dragPreview?.id===s.id?{...basePos,x:dragPreview.x,y:dragPreview.y}:basePos;const tasks=liveSignals(ws).filter(sig=>sig.incidentId===s.id&&sig.type==='task');const open=tasks.filter(t=>!t.done).length;const done=tasks.filter(t=>t.done).length;const bundle=bundleBadge(ws,'incident',s.id);const heat=effectiveHeat(s,ws.signals,ws.activity);return <SpatialSurface as="article" group="floor-incidents" spatialId={s.id} spatialDraggable={plasma.active} onSpatialJoin={other=>linkBundle('incident',s.id,other)} key={s.id} role="button" tabIndex={0} aria-label={`${s.name} — open incident dossier`} data-incident-id={s.id} className={`xf-shard ${selectedIds.includes(s.id)?'selected':''} ${focusedCardId===s.id?'kb-focused':''} ${dragPreview?.id===s.id?'dragging':''} ${longPressId===s.id?'long-pressing':''} ${cardMenu?.incidentId===s.id?'long-pressed':''} status-${s.status.toLowerCase()} priority-${s.priority.toLowerCase()}`} style={{left:`${pos.x}%`,top:`${pos.y}%`,transform:plasma.mode==='normal'?`rotate(${pos.rotation}deg)`:undefined}} onPointerDown={plasma.active?undefined:e=>pointerDown(e,s.id)} onKeyDown={e=>cardKeyDown(e,s.id)} onFocus={()=>setFocusedCardId(s.id)} onContextMenu={e=>cardContextMenu(e,s.id)}>
-              <div className="shard-inner">{bundle&&<span className="spatial-bundle-badge" style={{'--bundle-color':bundle.color} as React.CSSProperties}>{bundle.name}</span>}<div className="shard-pin"/><div className="shard-top"><span>{s.kind}</span><Grip size={15}/></div><h2>{s.name}</h2><p>{s.tagline}</p><div className="shard-meter" role="img" aria-label={`Heat ${heat} percent${s.heatOverride!==undefined?' (manual override)':' (derived)'}`}><i style={{width:`${heat}%`}}/></div><footer><b>{s.status}</b><span>{open} OPEN</span><span>{done} DONE</span>{s.pileIds.length>0&&<span>{s.pileIds.length} PILE</span>}</footer></div>
+              <div className="shard-inner">{bundle&&<span className="spatial-bundle-badge" style={{'--bundle-color':bundle.color} as React.CSSProperties}>{bundle.name}</span>}<div className="shard-pin"/><div className="shard-top"><span>{s.kind} {s.demoSeed && <DemoTag/>}</span><Grip size={15}/></div><h2>{s.name}</h2><p>{s.tagline}</p><div className="shard-meter" role="img" aria-label={`Heat ${heat} percent${s.heatOverride!==undefined?' (manual override)':' (derived)'}`}><i style={{width:`${heat}%`}}/></div><footer><b>{s.status}</b><span>{open} OPEN</span><span>{done} DONE</span>{s.pileIds.length>0&&<span>{s.pileIds.length} PILE</span>}</footer></div>
             </SpatialSurface>})}
             <svg className="xf-scribble" viewBox="0 0 1000 600" preserveAspectRatio="none"><path d="M74 380 C190 250 248 520 420 365 S690 210 895 360"/><path d="M520 80 C580 170 480 230 640 270"/></svg>
           </div>
         </section>
-        <section className="xf-lower-grid"><Blackbox key={chosen?.id ?? 'none'} chosen={chosen} ws={ws} onChange={updateIncident} onEditDirty={markDirty} onArchive={archiveIncident} onDelete={removeIncident} onSignal={updateSignal} onAddSignal={(type,text)=>addCapture(type,text)} onToggleRelation={toggleRelation} onNavigate={target=>{if(target==='lab')openStudio();else setView(target);}} onAttach={assetId=>{if(chosen)attachAsset(assetId,chosen.id);}} onDetach={detachAsset}/><SignalMini ws={ws} onOpenSignal={()=>setView('signal')}/></section>
+        <section className="xf-lower-grid"><Blackbox key={chosen?.id ?? 'none'} chosen={chosen} ws={ws} onChange={updateIncident} onEditDirty={markDirty} onArchive={archiveIncident} onDelete={removeIncident} onSignal={updateSignal} onAddSignal={(type,text)=>addCapture(type,text)} onToggleRelation={toggleRelation} onNavigate={target=>{if(target==='lab')openStudio();else setView(target);}} onAttach={assetId=>{if(chosen)attachAsset(assetId,chosen.id);}} onDetach={detachAsset} onOpenSample={IS_DEMO ? ()=>setView('sample') : undefined}/><SignalMini ws={ws} onOpenSignal={()=>setView('signal')}/></section>
       </>}
 
       {view==='piles' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">PILES //</span><h1>ORGANIZED DISORGANIZATION.</h1><p>Collections can overlap. Membership never replaces the underlying Incident.</p></div><button className="xf-big-action" onClick={createPileFromSelection}><FolderPlus size={15}/> PILE SELECTED ({selectedIds.length})</button></div>
-        <div className="pile-grid">{livePiles(ws).length===0?<Empty label="NO PILES YET" detail="Shift-click multiple incidents on The Floor, then pile them together."/>:livePiles(ws).map(p=><SpatialSurface as="article" group="pile-cards" spatialId={p.id} spatialDraggable={plasma.active} className="pile-card" key={p.id}><div className="pile-stamp">{p.stamp}</div><div className="pile-head"><h2 contentEditable suppressContentEditableWarning onBlur={e=>patch(w=>({...w,piles:w.piles.map(x=>x.id===p.id?{...x,name:e.currentTarget.textContent||x.name}:x)}))}>{p.name}</h2><button onClick={()=>removePile(p.id)}><Trash2 size={13}/></button></div><div className="pile-count">{liveIncidents(ws).filter(i=>i.pileIds.includes(p.id)&&!i.archived).length} INCIDENTS</div><button className="pile-toggle" onClick={()=>togglePile(p.id)}>{p.collapsed?'EXPLODE PILE':'COLLAPSE PILE'}</button>{!p.collapsed&&<div className="pile-members">{liveIncidents(ws).filter(i=>i.pileIds.includes(p.id)&&!i.archived).map(i=><div className="pile-member" key={i.id}><button onClick={()=>{selectIncident(i.id);setView('deck')}}>{i.name}</button><button title="Remove from pile" onClick={()=>toggleIncidentPile(i.id,p.id)}><FolderMinus size={12}/></button></div>)}</div>}</SpatialSurface>)}</div>
+        <div className="pile-grid">{livePiles(ws).length===0?<Empty label="NO PILES YET" detail="Shift-click multiple incidents on The Floor, then pile them together."/>:livePiles(ws).map(p=><SpatialSurface as="article" group="pile-cards" spatialId={p.id} spatialDraggable={plasma.active} className="pile-card" key={p.id}><div className="pile-stamp">{p.stamp} {p.demoSeed && <DemoTag/>}</div><div className="pile-head"><h2 contentEditable={!(demoWorkspace && p.demoSeed)} suppressContentEditableWarning onBlur={e=>{if(demoWorkspace&&p.demoSeed){e.currentTarget.textContent=p.name;setNotice(DEMO_COPY.seededLocked);return;}patch(w=>({...w,piles:w.piles.map(x=>x.id===p.id?{...x,name:e.currentTarget.textContent||x.name}:x)}))}}>{p.name}</h2><button disabled={demoWorkspace && p.demoSeed} title={demoWorkspace && p.demoSeed ? 'Seeded demo piles are reset-only' : 'Remove pile'} onClick={()=>removePile(p.id)}><Trash2 size={13}/></button></div><div className="pile-count">{liveIncidents(ws).filter(i=>i.pileIds.includes(p.id)&&!i.archived).length} INCIDENTS</div><button className="pile-toggle" onClick={()=>togglePile(p.id)}>{p.collapsed?'EXPLODE PILE':'COLLAPSE PILE'}</button>{!p.collapsed&&<div className="pile-members">{liveIncidents(ws).filter(i=>i.pileIds.includes(p.id)&&!i.archived).map(i=><div className="pile-member" key={i.id}><button onClick={()=>{selectIncident(i.id);setView('deck')}}>{i.name} {i.demoSeed && <DemoTag/>}</button><button title="Remove from pile" onClick={()=>toggleIncidentPile(i.id,p.id)}><FolderMinus size={12}/></button></div>)}</div>}</SpatialSurface>)}</div>
       </section>}
 
       {view==='signal' && <PlasmaSignalWorkspace
@@ -1332,30 +1481,33 @@ export default function ChaosDeck() {
       digest={digest}
       onOpenIncident={openIncident}
       onBundle={(firstId,secondId)=>linkBundle('signal',firstId,secondId)}
+      demoWorkspace={demoWorkspace}
     />}
 
 {view==='vault' && <section className={`xf-page xf-vault-dropzone ${vaultDragOver?'is-dragover':''}`} onDragOver={e=>{e.preventDefault();setVaultDragOver(true);}} onDragLeave={e=>{if(e.currentTarget===e.target)setVaultDragOver(false);}} onDrop={e=>{e.preventDefault();setVaultDragOver(false);void handleVaultDrop(e.dataTransfer.files);}}><div className="xf-section-head"><div><span className="kicker">BLACK VAULT //</span><h1>BURY IT WITH COORDINATES.</h1><p>Files, links, Design Lab documents, and references stay attached to the work that made them matter. Drop files here to vault them — drop a .xfactor-backup.json to restore it (preview first, always).</p></div><div className="xf-floor-actions"><button onClick={()=>fileRef.current?.click()}><Upload size={14}/> IMPORT FILES</button><button onClick={()=>setVaultArchived(v=>!v)}>{vaultArchived?<Eye size={14}/>:<EyeOff size={14}/>} {vaultArchived?'ACTIVE':'ARCHIVED'}</button></div></div>{dropDock&&<div className="xf-drop-dock" role="status">DOCKED // {dropDock}</div>}{vaultDragOver&&<div className="xf-drop-hint" aria-hidden="true">DROP TO VAULT — BACKUPS OPEN THE RESTORE PREVIEW</div>}<div className="vault-search"><Search size={14}/><input value={vaultQuery} onChange={e=>setVaultQuery(e.target.value)} placeholder="SEARCH THE VAULT..."/></div><div className="vault-categories" aria-label="Vault categories">{([
           ['all','ALL'],['browser','BROWSER'],['code','CODE + COMPONENTS'],['images','IMAGES'],['media','AUDIO + VIDEO'],['links','LINKS'],['studio','LAB'],['files','LOCAL FILES']
-        ] as Array<[VaultCategory,string]>).map(([value,label])=><button title={value==='browser'?'Bookmarks, offline pages, captured sites and browser assets':value==='code'?'Code, captured components and site-project captures':`Show ${label.toLowerCase()} in the Vault`} className={vaultCategory===value?'active':''} key={value} onClick={()=>setVaultCategory(value)}>{label}</button>)}</div><div className="vault-add"><Archive size={15}/><input value={assetDraft} onChange={e=>setAssetDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')addAssetDraft()}} placeholder="PASTE A URL OR NAME A REFERENCE..."/><button onClick={addAssetDraft}>VAULT IT</button></div><div className="vault-grid">{vaultAssets.length===0?<Empty label={vaultArchived?'NO ARCHIVED ASSETS':'VAULT IS EMPTY'} detail="Import files, paste a URL, capture browser material, or create something in Design Lab."/>:vaultAssets.map(a=><AssetCard key={a.id} spatial={plasma.active} onBundle={other=>linkBundle('asset',a.id,other)} asset={a} incidentName={ws.incidents.find(i=>i.id===a.incidentId)?.name} onPatch={changes=>{markDirty(a.id);patch(p=>({...p,assets:p.assets.map(x=>x.id===a.id?{...x,...changes,updatedAt:Date.now()}:x)}));}} onDelete={()=>deleteAsset(a)} onStudio={openStudio}/>)}</div></section>}
+        ] as Array<[VaultCategory,string]>).map(([value,label])=><button title={value==='browser'?'Bookmarks, offline pages, captured sites and browser assets':value==='code'?'Code, captured components and site-project captures':`Show ${label.toLowerCase()} in the Vault`} className={vaultCategory===value?'active':''} key={value} onClick={()=>setVaultCategory(value)}>{label}</button>)}</div><div className="vault-add"><Archive size={15}/><input value={assetDraft} onChange={e=>setAssetDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')addAssetDraft()}} placeholder="PASTE A URL OR NAME A REFERENCE..."/><button onClick={addAssetDraft}>VAULT IT</button></div><div className="vault-grid">{vaultAssets.length===0?<Empty label={vaultArchived?'NO ARCHIVED ASSETS':'VAULT IS EMPTY'} detail="Import files, paste a URL, capture browser material, or create something in Design Lab."/>:vaultAssets.map(a=><AssetCard key={a.id} spatial={plasma.active} onBundle={other=>linkBundle('asset',a.id,other)} asset={a} incidentName={ws.incidents.find(i=>i.id===a.incidentId)?.name} onPatch={changes=>patchAsset(a,changes)} onDelete={()=>deleteAsset(a)} onStudio={openStudio} demoWorkspace={demoWorkspace} onOpenSample={IS_DEMO ? ()=>setView('sample') : undefined}/>)}</div></section>}
 
-      {view==='tape' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">TAPE //</span><h1>THE MESS HAS A MEMORY.</h1><p>Append-only operational history. Delete entries carry a Restore action while the item sits in Trash (30 days). Repeated incident edits coalesce into one entry per editing session.</p></div><div className="xf-floor-actions"><button onClick={exportActivity}><Download size={14}/> EXPORT ACTIVITY</button><button onClick={()=>void exportBackup()}><Download size={14}/> BACKUP WORKSPACE</button><button onClick={()=>importRef.current?.click()}><Upload size={14}/> RESTORE BACKUP</button></div></div><div className="tape-ledger">{ws.activity.length===0?<Empty label="NO TAPE YET" detail="Your actions will start leaving a trail here."/>:ws.activity.map(a=>{const restorable=a.entityKind&&a.entityId&&isEntityTrashed(ws,a.entityKind,a.entityId);return <SpatialSurface as="article" group="tape-ledger" spatialId={a.id} spatialDraggable={plasma.active} key={a.id}><span>{relative(a.createdAt)} AGO</span><b>{a.type.toUpperCase()}</b><p>{a.label}{a.editCount&&a.editCount>1?` ×${a.editCount} edits`:''}</p><small>{a.incidentId?ws.incidents.find(i=>i.id===a.incidentId)?.name??'FORMER INCIDENT':'SYSTEM'}</small>{restorable?<button className="tape-restore" onClick={()=>restoreFromTape(a.entityKind!,a.entityId!)}><RotateCcw size={11}/> RESTORE FROM TRASH</button>:a.incidentId&&liveIncidents(ws).some(i=>i.id===a.incidentId)?<button className="tape-restore" onClick={()=>openIncident(a.incidentId!)}><Crosshair size={11}/> OPEN INCIDENT</button>:null}</SpatialSurface>})}</div></section>}
+      {view==='tape' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">TAPE //</span><h1>THE MESS HAS A MEMORY.</h1><p>Append-only operational history. Delete entries carry a Restore action while the item sits in Trash (30 days). Repeated incident edits coalesce into one entry per editing session.</p></div><div className="xf-floor-actions"><button onClick={exportActivity}><Download size={14}/> EXPORT ACTIVITY</button><button onClick={()=>void exportBackup()}><Download size={14}/> BACKUP WORKSPACE</button><button onClick={()=>importRef.current?.click()}><Upload size={14}/> RESTORE BACKUP</button></div></div><div className="tape-ledger">{ws.activity.length===0?<Empty label="NO TAPE YET" detail="Your actions will start leaving a trail here."/>:ws.activity.map(a=>{const restorable=a.entityKind&&a.entityId&&isEntityTrashed(ws,a.entityKind,a.entityId);return <SpatialSurface as="article" group="tape-ledger" spatialId={a.id} spatialDraggable={plasma.active} key={a.id}><span>{relative(a.createdAt)} AGO</span><b>{a.type.toUpperCase()} {a.demoSeed && <DemoTag/>}</b><p>{a.label}{a.editCount&&a.editCount>1?` ×${a.editCount} edits`:''}</p><small>{a.incidentId?ws.incidents.find(i=>i.id===a.incidentId)?.name??'FORMER INCIDENT':'SYSTEM'}</small>{restorable?<button className="tape-restore" onClick={()=>restoreFromTape(a.entityKind!,a.entityId!)}><RotateCcw size={11}/> RESTORE FROM TRASH</button>:a.incidentId&&liveIncidents(ws).some(i=>i.id===a.incidentId)?<button className="tape-restore" onClick={()=>openIncident(a.incidentId!)}><Crosshair size={11}/> OPEN INCIDENT</button>:null}</SpatialSurface>})}</div></section>}
 
       {view==='trash' && <section className="xf-page"><div className="xf-section-head"><div><span className="kicker">TRASH //</span><h1>DELETED, NOT GONE — YET.</h1><p>Soft-deleted items keep their relations, pile membership, positions, and Vault files. Restore returns them exactly. After 30 days they are permanently removed. Ctrl+Z undoes the last delete from anywhere outside a text field.</p></div><div className="xf-floor-actions"><button onClick={performUndo} disabled={!peekUndo(undoStack)}><Undo2 size={14}/> UNDO LAST DELETE</button></div></div>
         <div className="xf-trash-list">{trashedEntities(ws).length===0?<Empty label="TRASH IS EMPTY" detail="Deletes land here for 30 days before they are gone for good."/>:trashedEntities(ws).map(item=><article className="xf-trash-row" key={`${item.kind}-${item.id}`}>
           <div><small>{item.kind.toUpperCase()} // DELETED {relative(item.deletedAt)} AGO</small><b>{item.name}</b><span>{item.daysRemaining} DAY{item.daysRemaining===1?'':'S'} LEFT BEFORE PERMANENT REMOVAL</span></div>
-          <div className="xf-trash-actions"><button onClick={()=>{patch(p=>restoreEntity(p,item.kind,item.id));setSuccess(`RESTORED ${item.name}`);}}><RotateCcw size={12}/> RESTORE</button><button className="danger" onClick={()=>requestDestructive({title:'DELETE FOREVER?',body:`${item.name} will be permanently removed${item.kind==='asset'?' including its Vault file':''}. This cannot be undone.`,confirmLabel:'DELETE FOREVER',onConfirm:()=>{patch(p=>permanentlyDeleteEntity(p,item.kind,item.id));setNotice(`PERMANENTLY DELETED ${item.name}`);}})}><Trash2 size={12}/> DELETE FOREVER</button></div>
+          <div className="xf-trash-actions"><button onClick={()=>restoreFromTape(item.kind,item.id)}><RotateCcw size={12}/> RESTORE</button><button className="danger" onClick={()=>requestDestructive({title:'DELETE FOREVER?',body:`${item.name} will be permanently removed${item.kind==='asset'?' including its Vault file':''}. This cannot be undone.`,confirmLabel:'DELETE FOREVER',onConfirm:()=>{patch(p=>permanentlyDeleteEntity(p,item.kind,item.id));setNotice(`PERMANENTLY DELETED ${item.name}`);}})}><Trash2 size={12}/> DELETE FOREVER</button></div>
         </article>)}</div>
       </section>}
 
-      {view==='fabrix' && <LazyRoom label="FABRIX BRIDGE" load={() => import('./FabrixSuiteRoom')} fallback={<DeferredRoom label="FABRIX BRIDGE"/>}>{FabrixSuiteRoom=><FabrixSuiteRoom workspace={ws} currentIncident={chosen} onNotice={setNotice}/>}</LazyRoom>}
+      {view==='fabrix' && (isSurfaceLocked('fabrix') ? <LockedRoom surface="fabrix"/> : <LazyRoom label="FABRIX BRIDGE" load={() => import('./FabrixSuiteRoom')} fallback={<DeferredRoom label="FABRIX BRIDGE"/>}>{FabrixSuiteRoom=><FabrixSuiteRoom workspace={ws} currentIncident={chosen} onNotice={setNotice}/>}</LazyRoom>)}
 
-      {view==='files' && <LazyRoom label="FILES" load={() => import('./FileExplorerRoom')} fallback={<DeferredRoom label="FILES"/>}>{FileExplorerRoom=><FileExplorerRoom/>}</LazyRoom>}
+      {view==='files' && (isSurfaceLocked('files') ? <LockedRoom surface="files"/> : <LazyRoom label="FILES" load={() => import('./FileExplorerRoom')} fallback={<DeferredRoom label="FILES"/>}>{FileExplorerRoom=><FileExplorerRoom/>}</LazyRoom>)}
 
-      {view==='browser' && <LazyRoom label="BROWSER" load={() => import('./BrowserRoom')} fallback={<DeferredRoom label="BROWSER"/>}>{BrowserRoom=><BrowserRoom onVaultReference={(name,url,kind='link',tags=[])=>{const asset=newAsset(name,kind,url,chosen?.id,'reference');asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser reference vaulted',chosen?.id),...p.activity]}));setNotice('SAVED TO VAULT')}} onVaultBlob={async(name,blob,kind,tags=[])=>{const id=crypto.randomUUID(),blobKey='file-'+id;await putAssetBlob(blobKey,blob);const asset=newAsset(name,kind,undefined,chosen?.id,'file');asset.id=id;asset.blobKey=blobKey;asset.mime=blob.type;asset.size=blob.size;asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser capture vaulted',chosen?.id),...p.activity]}));setNotice('CAPTURE SAVED TO VAULT')}} onOpenVault={()=>setView('vault')}/>}</LazyRoom>}
+      {view==='browser' && (isSurfaceLocked('browser') ? <LockedRoom surface="browser"/> : <LazyRoom label="BROWSER" load={() => import('./BrowserRoom')} fallback={<DeferredRoom label="BROWSER"/>}>{BrowserRoom=><BrowserRoom onVaultReference={(name,url,kind='link',tags=[])=>{const asset=newAsset(name,kind,url,chosen?.id,'reference');asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser reference vaulted',chosen?.id),...p.activity]}));setNotice('SAVED TO VAULT')}} onVaultBlob={async(name,blob,kind,tags=[])=>{const id=crypto.randomUUID(),blobKey='file-'+id;await putAssetBlob(blobKey,blob);const asset=newAsset(name,kind,undefined,chosen?.id,'file');asset.id=id;asset.blobKey=blobKey;asset.mime=blob.type;asset.size=blob.size;asset.tags=tags;patch(p=>({...p,assets:[asset,...p.assets],activity:[event('asset','Browser capture vaulted',chosen?.id),...p.activity]}));setNotice('CAPTURE SAVED TO VAULT')}} onOpenVault={()=>setView('vault')}/>}</LazyRoom>)}
 
-      {view==='settings' && <LazyRoom label="SETTINGS" load={() => import('./SettingsRoom')} fallback={<DeferredRoom label="SETTINGS"/>}>{SettingsRoom=><SettingsRoom workspace={ws} appVersion={APP_VERSION} onRestoreWorkspace={(restored:WorkspaceState)=>{setWs(restored);setSelectedIds(restored.selectedIncidentId?[restored.selectedIncidentId]:[]);}} onNotice={setNotice} onSuccess={setSuccess}/>}</LazyRoom>}
+      {view==='sample' && IS_DEMO && <DemoSampleProject onBack={()=>setView('deck')}/>}
 
-      {view==='terminal' && <section className="xf-page xf-terminal-page"><div className="xf-section-head"><div><span className="kicker">WORKBENCH //</span><h1>BUILD THE INCIDENT.</h1><p>Code, run, preview and debug without dropping the project context. The active Incident owns this Workbench; the shared runtime keeps the project and terminal in the same environment.</p></div></div><div className="dev-spatial-shell"><LazyRoom label="WORKBENCH" load={() => import('./DeveloperWorkbench')} fallback={<DeferredRoom label="WORKBENCH"/>}>{DeveloperWorkbench=><DeveloperWorkbench
+      {view==='settings' && <LazyRoom label="SETTINGS" load={() => import('./SettingsRoom')} fallback={<DeferredRoom label="SETTINGS"/>}>{SettingsRoom=><SettingsRoom workspace={ws} appVersion={APP_VERSION} onRestoreWorkspace={(restored:WorkspaceState)=>{if(demoWorkspace){setDemoLimitPrompt({title:'RESTORE IS OFF IN THE SEEDED DEMO',body:'Restore points and backup restores would replace the seeded demo workspace. Reset demo data restores the seed; the full build or desktop app handles real restores.'});return;}setWs(restored);setSelectedIds(restored.selectedIncidentId?[restored.selectedIncidentId]:[]);}} onNotice={setNotice} onSuccess={setSuccess}/>}</LazyRoom>}
+
+      {view==='terminal' && (isSurfaceLocked('terminal') ? <LockedRoom surface="terminal"/> : <section className="xf-page xf-terminal-page"><div className="xf-section-head"><div><span className="kicker">WORKBENCH //</span><h1>BUILD THE INCIDENT.</h1><p>Code, run, preview and debug without dropping the project context. The active Incident owns this Workbench; the shared runtime keeps the project and terminal in the same environment.</p></div></div><div className="dev-spatial-shell"><LazyRoom label="WORKBENCH" load={() => import('./DeveloperWorkbench')} fallback={<DeferredRoom label="WORKBENCH"/>}>{DeveloperWorkbench=><DeveloperWorkbench
   active
   projectId={chosen?.id}
   projectName={chosen?.name}
@@ -1365,7 +1517,7 @@ export default function ChaosDeck() {
   openSignals={chosen ? liveSignals(ws).filter(signal => signal.incidentId === chosen.id && !signal.done).length : 0}
   taskCount={chosen ? liveSignals(ws).filter(signal => signal.incidentId === chosen.id && signal.type === 'task' && !signal.done).length : 0}
   assetCount={chosen ? liveAssets(ws).filter(asset => asset.incidentId === chosen.id && !asset.archived).length : 0}
-/>}</LazyRoom></div></section>}
+/>}</LazyRoom></div></section>)}
     </main></SpatialRoomProvider>
 
     {windowSession.enabled&&<WindowLayer
@@ -1408,7 +1560,9 @@ export default function ChaosDeck() {
       </div>
       <div><button onClick={()=>setLayoutsOpen(false)}>CLOSE</button></div>
     </Dialog>}
-    {account&&<AccountPanel onClose={()=>setAccount(false)}/>}
+    {account&&(IS_DEMO
+      ? <Dialog label="Account in the web demo" onBackdropMouseDown={()=>setAccount(false)} className="xf-account-panel" backdropClassName="xf-palette-backdrop account-backdrop"><button className="account-close" aria-label="Close account panel" onClick={()=>setAccount(false)}><X size={14}/></button><DemoAccountNotice/></Dialog>
+      : <AccountPanel onClose={()=>setAccount(false)}/>)}
     {helpOpen&&<HelpOverlay onClose={()=>setHelpOpen(false)}/>}
     {tutorialOpen&&<TutorialOverlay onClose={()=>setTutorialOpen(false)}/>}
     {cardMenu&&<CardContextMenu menu={cardMenu} incidentName={ws.incidents.find(i=>i.id===cardMenu.incidentId)?.name??'INCIDENT'} selectedCount={selectedIds.length} onOpen={()=>openIncident(cardMenu.incidentId)} onOpenInWindow={()=>{selectIncident(cardMenu.incidentId);openFloatingWindow('blackbox',cardMenu.incidentId);}} onArchive={()=>archiveIncident(cardMenu.incidentId)} onDelete={()=>removeIncident(cardMenu.incidentId)} onPileSelection={createPileFromSelection} onClose={()=>setCardMenu(null)}/>}
@@ -1436,17 +1590,17 @@ export default function ChaosDeck() {
   </div>;
 }
 
-function CommitInput({identity,value,onCommit,onDirty,className,placeholder,ariaLabel}:{identity:string;value:string;onCommit:(value:string)=>void;onDirty?:()=>void;className?:string;placeholder?:string;ariaLabel?:string}) {
+function CommitInput({identity,value,onCommit,onDirty,className,placeholder,ariaLabel,readOnly=false}:{identity:string;value:string;onCommit:(value:string)=>void;onDirty?:()=>void;className?:string;placeholder?:string;ariaLabel?:string;readOnly?:boolean}) {
   const field = useCommittedField(identity, value, onCommit, { onDirty });
-  return <input className={className} value={field.value} placeholder={placeholder} aria-label={ariaLabel} onChange={e=>field.setValue(e.target.value)} onBlur={field.commitNow} onKeyDown={e=>{if(e.key==='Enter')field.commitNow()}}/>;
+  return <input className={className} value={field.value} placeholder={placeholder} aria-label={ariaLabel} readOnly={readOnly} title={readOnly?'Seeded demo content is reset-only':undefined} onChange={e=>field.setValue(e.target.value)} onBlur={field.commitNow} onKeyDown={e=>{if(e.key==='Enter')field.commitNow()}}/>;
 }
 
-function CommitTextarea({identity,value,onCommit,onDirty,className,placeholder}:{identity:string;value:string;onCommit:(value:string)=>void;onDirty?:()=>void;className?:string;placeholder?:string}) {
+function CommitTextarea({identity,value,onCommit,onDirty,className,placeholder,readOnly=false}:{identity:string;value:string;onCommit:(value:string)=>void;onDirty?:()=>void;className?:string;placeholder?:string;readOnly?:boolean}) {
   const field = useCommittedField(identity, value, onCommit, { onDirty });
-  return <textarea className={className} value={field.value} placeholder={placeholder} onChange={e=>field.setValue(e.target.value)} onBlur={field.commitNow}/>;
+  return <textarea className={className} value={field.value} placeholder={placeholder} readOnly={readOnly} title={readOnly?'Seeded demo content is reset-only':undefined} onChange={e=>field.setValue(e.target.value)} onBlur={field.commitNow}/>;
 }
 
-function Blackbox({chosen,ws,onChange,onEditDirty,onArchive,onDelete,onSignal,onAddSignal,onToggleRelation,onNavigate,onAttach,onDetach}:{chosen?:Incident;ws:WorkspaceState;onChange:(id:string,c:Partial<Incident>)=>void;onEditDirty:(id:string)=>void;onArchive:(id:string)=>void;onDelete:(id:string)=>void;onSignal:(id:string,c:Partial<Signal>)=>void;onAddSignal:(type:SignalType,text:string)=>void;onToggleRelation:(a:string,b:string)=>void;onNavigate:(target:'vault'|'lab'|'signal')=>void;onAttach:(assetId:string)=>void;onDetach:(assetId:string)=>void}) {
+function Blackbox({chosen,ws,onChange,onEditDirty,onArchive,onDelete,onSignal,onAddSignal,onToggleRelation,onNavigate,onAttach,onDetach,onOpenSample}:{chosen?:Incident;ws:WorkspaceState;onChange:(id:string,c:Partial<Incident>)=>void;onEditDirty:(id:string)=>void;onArchive:(id:string)=>void;onDelete:(id:string)=>void;onSignal:(id:string,c:Partial<Signal>)=>void;onAddSignal:(type:SignalType,text:string)=>boolean;onToggleRelation:(a:string,b:string)=>void;onNavigate:(target:'vault'|'lab'|'signal')=>void;onAttach:(assetId:string)=>void;onDetach:(assetId:string)=>void;onOpenSample?:()=>void}) {
   const [draft,setDraft]=useState('');
   const [tasksExpanded,setTasksExpanded]=useState(false);
   const [relationsExpanded,setRelationsExpanded]=useState(false);
@@ -1463,14 +1617,14 @@ function Blackbox({chosen,ws,onChange,onEditDirty,onArchive,onDelete,onSignal,on
   const relationMatches=relatable.filter(i=>!relationQuery||`${i.name} ${i.kind} ${i.tags.join(' ')}`.toLowerCase().includes(relationQuery.toLowerCase()));
   const visibleRelations=relationsExpanded||relationQuery?relationMatches:relationMatches.slice(0,12);
   const visibleTasks=tasksExpanded?tasks:tasks.slice(0,6);
-  return <SpatialSurface className="xf-blackbox" group="deck-lower"><div className="panel-title"><Crosshair size={15}/> BLACKBOX // CURRENT INCIDENT <span>{chosen.status}</span></div><div className="incident-title"><div><CommitInput identity={`${chosen.id}:kind`} className="blackbox-kind" value={chosen.kind} onDirty={dirty} onCommit={value=>onChange(chosen.id,{kind:value})}/><CommitInput identity={`${chosen.id}:name`} className="blackbox-name" value={chosen.name} onDirty={dirty} onCommit={value=>onChange(chosen.id,{name:value})}/></div><div className="blackbox-actions"><button title="Archive incident" aria-label="Archive incident" onClick={()=>onArchive(chosen.id)}><Archive size={14}/></button><button title="Delete incident (moves to Trash)" aria-label="Delete incident" onClick={()=>onDelete(chosen.id)}><Trash2 size={14}/></button></div></div>
-    <CommitTextarea identity={`${chosen.id}:tagline`} className="blackbox-tagline" value={chosen.tagline} onDirty={dirty} onCommit={value=>onChange(chosen.id,{tagline:value})}/><CommitTextarea identity={`${chosen.id}:description`} className="blackbox-description" value={chosen.description} onDirty={dirty} onCommit={value=>onChange(chosen.id,{description:value})} placeholder="WHAT IS THIS? WHY DOES IT EXIST?"/>
+  return <SpatialSurface className="xf-blackbox" group="deck-lower"><div className="panel-title"><Crosshair size={15}/> BLACKBOX // CURRENT INCIDENT {chosen.demoSeed && <DemoTag/>} <span>{chosen.status}</span></div><div className="incident-title"><div><CommitInput identity={`${chosen.id}:kind`} className="blackbox-kind" value={chosen.kind} readOnly={Boolean(ws.demoWorkspace && chosen.demoSeed)} onDirty={dirty} onCommit={value=>onChange(chosen.id,{kind:value})}/><CommitInput identity={`${chosen.id}:name`} className="blackbox-name" value={chosen.name} readOnly={Boolean(ws.demoWorkspace && chosen.demoSeed)} onDirty={dirty} onCommit={value=>onChange(chosen.id,{name:value})}/></div><div className="blackbox-actions">{chosen.id===DEMO_SAMPLE_INCIDENT_ID && onOpenSample && <button title="Open Signal Garden sample project" aria-label="Open Signal Garden sample project" onClick={onOpenSample}><Play size={14}/></button>}<button disabled={Boolean(ws.demoWorkspace && chosen.demoSeed)} title={ws.demoWorkspace&&chosen.demoSeed?'Seeded demo content is reset-only':'Archive incident'} aria-label="Archive incident" onClick={()=>onArchive(chosen.id)}><Archive size={14}/></button><button disabled={Boolean(ws.demoWorkspace && chosen.demoSeed)} title={ws.demoWorkspace&&chosen.demoSeed?'Seeded demo content is reset-only':'Delete incident (moves to Trash)'} aria-label="Delete incident" onClick={()=>onDelete(chosen.id)}><Trash2 size={14}/></button></div></div>{chosen.id===DEMO_SAMPLE_INCIDENT_ID && onOpenSample && <button className="xf-view-all" onClick={onOpenSample}><Play size={12}/> OPEN SAMPLE PROJECT — FILES + RUN PREVIEW</button>}{chosen.demoSeed && <p className="xf-demo-seeded-note">{DEMO_COPY.seededNote}</p>}
+    <CommitTextarea identity={`${chosen.id}:tagline`} className="blackbox-tagline" value={chosen.tagline} readOnly={Boolean(ws.demoWorkspace && chosen.demoSeed)} onDirty={dirty} onCommit={value=>onChange(chosen.id,{tagline:value})}/><CommitTextarea identity={`${chosen.id}:description`} className="blackbox-description" value={chosen.description} readOnly={Boolean(ws.demoWorkspace && chosen.demoSeed)} onDirty={dirty} onCommit={value=>onChange(chosen.id,{description:value})} placeholder="WHAT IS THIS? WHY DOES IT EXIST?"/>
     <div className="incident-stats"><div><b><RollingNumber value={heat} suffix="%" label={`Heat ${heat} percent${chosen.heatOverride!==undefined?', manual override':', derived'}`}/></b><span>HEAT{chosen.heatOverride!==undefined?' (MANUAL)':' (DERIVED)'}</span></div><div><b>{open}</b><span>OPEN LOOPS</span></div><div><b>{done}</b><span>BODIES BURIED</span></div></div>
-    <div className="blackbox-controls"><label>STATUS<select value={chosen.status} onChange={e=>onChange(chosen.id,{status:e.target.value as IncidentStatus})}>{statusOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>PRIORITY<select value={chosen.priority} onChange={e=>onChange(chosen.id,{priority:e.target.value as IncidentPriority})}>{priorityOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>HEAT{chosen.heatOverride!==undefined?' (MANUAL)':''}<MotionSlider ariaLabel="Heat override" value={heatValue} min={0} max={100} step={1} format={v=>`${Math.round(v)}%`} onChange={v=>{dirty();setHeatDraft(v);}} onCommit={()=>{if(heatDraft!==null){onChange(chosen.id,{heatOverride:Math.round(heatDraft),heat:Math.round(heatDraft)});setHeatDraft(null);}}}/></label></div>
+    <div className="blackbox-controls"><label>STATUS<select disabled={Boolean(ws.demoWorkspace && chosen.demoSeed)} value={chosen.status} onChange={e=>onChange(chosen.id,{status:e.target.value as IncidentStatus})}>{statusOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>PRIORITY<select disabled={Boolean(ws.demoWorkspace && chosen.demoSeed)} value={chosen.priority} onChange={e=>onChange(chosen.id,{priority:e.target.value as IncidentPriority})}>{priorityOrder.map(s=><option key={s}>{s}</option>)}</select></label><label>HEAT{chosen.heatOverride!==undefined?' (MANUAL)':''}<MotionSlider ariaLabel="Heat override" value={heatValue} min={0} max={100} step={1} format={v=>`${Math.round(v)}%`} onChange={v=>{if(ws.demoWorkspace&&chosen.demoSeed)return;dirty();setHeatDraft(v);}} onCommit={()=>{if(ws.demoWorkspace&&chosen.demoSeed){setHeatDraft(null);return;}if(heatDraft!==null){onChange(chosen.id,{heatOverride:Math.round(heatDraft),heat:Math.round(heatDraft)});setHeatDraft(null);}}}/></label></div>
     <div className="heat-formula"><Tooltip text={SIGNAL_FORMULAS.heat}><span>DERIVED {heatInfo.derived}% = RECENCY {Math.round(heatInfo.recencyScore)} · LOOPS {heatInfo.openLoopScore} · PRIORITY +{heatInfo.priorityBoost} · STATUS {heatInfo.statusAdjustment>=0?'+':''}{heatInfo.statusAdjustment}</span></Tooltip>{chosen.heatOverride!==undefined&&<button onClick={()=>onChange(chosen.id,{heatOverride:undefined})}>USE DERIVED</button>}</div>
-    <div className="tag-editor"><SlidersHorizontal size={12}/><CommitInput identity={`${chosen.id}:tags`} value={chosen.tags.join(', ')} onDirty={dirty} onCommit={value=>onChange(chosen.id,{tags:value.split(',').map(t=>t.trim().replace(/^#/,'')).filter(Boolean).slice(0,30)})} placeholder="tags, comma, separated"/></div>
-    <div className="directive"><Zap size={16}/><div><small>NEXT VIOLENTLY OBVIOUS MOVE</small><CommitInput identity={`${chosen.id}:nextMove`} value={chosen.nextMove} onDirty={dirty} onCommit={value=>onChange(chosen.id,{nextMove:value})} placeholder={next}/></div></div>
-    <div className="blackbox-capture"><input value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&draft.trim()){onAddSignal('task',draft.trim());setDraft('')}}} placeholder="ADD AN OPEN LOOP..."/><button onClick={()=>{if(draft.trim()){onAddSignal('task',draft.trim());setDraft('')}}}><Plus size={12}/> LOOP</button></div>
+    <div className="tag-editor"><SlidersHorizontal size={12}/><CommitInput identity={`${chosen.id}:tags`} value={chosen.tags.join(', ')} readOnly={Boolean(ws.demoWorkspace && chosen.demoSeed)} onDirty={dirty} onCommit={value=>onChange(chosen.id,{tags:value.split(',').map(t=>t.trim().replace(/^#/,'')).filter(Boolean).slice(0,30)})} placeholder="tags, comma, separated"/></div>
+    <div className="directive"><Zap size={16}/><div><small>NEXT VIOLENTLY OBVIOUS MOVE</small><CommitInput identity={`${chosen.id}:nextMove`} value={chosen.nextMove} readOnly={Boolean(ws.demoWorkspace && chosen.demoSeed)} onDirty={dirty} onCommit={value=>onChange(chosen.id,{nextMove:value})} placeholder={next}/></div></div>
+    <div className="blackbox-capture"><input value={draft} onChange={e=>setDraft(e.target.value)} onKeyDown={e=>{if(e.key==='Enter'&&draft.trim()&&onAddSignal('task',draft.trim()))setDraft('')}} placeholder="ADD AN OPEN LOOP..."/><button onClick={()=>{if(draft.trim()&&onAddSignal('task',draft.trim()))setDraft('')}}><Plus size={12}/> LOOP</button></div>
     {tasks.length>0&&<div className="blackbox-loops"><div className={`xf-expand ${tasksExpanded?'is-open':''}`}><div className="xf-expand-inner">{visibleTasks.map(t=><button className={t.done?'done':''} key={t.id} onClick={()=>onSignal(t.id,{done:!t.done})}>{t.done?<Check size={11}/>:<span/>}{t.text}{t.dueAt&&<em className={`xf-due-chip ${!t.done&&t.dueAt<Date.now()?'overdue':''}`}>DUE {dueLabel(t.dueAt)}</em>}</button>)}</div></div>{tasks.length>6&&<button className="xf-view-all" aria-expanded={tasksExpanded} onClick={()=>setTasksExpanded(v=>!v)}>{tasksExpanded?'SHOW FEWER':`VIEW ALL ${tasks.length} LOOPS`}</button>}</div>}
     <div className="blackbox-relations"><small>RELATED DAMAGE</small><div className="relation-search"><Search size={11}/><input value={relationQuery} onChange={e=>setRelationQuery(e.target.value)} placeholder="SEARCH INCIDENTS TO RELATE..." aria-label="Search incidents to relate"/></div><div className={`xf-expand ${relationsExpanded||relationQuery?'is-open':''}`}><div className="xf-expand-inner xf-relation-buttons">{visibleRelations.map(i=><button className={chosen.relatedIncidentIds.includes(i.id)?'active':''} key={i.id} aria-pressed={chosen.relatedIncidentIds.includes(i.id)} onClick={()=>onToggleRelation(chosen.id,i.id)}><ArrowRightLeft size={10}/>{i.name}</button>)}{visibleRelations.length===0&&<span className="relation-none">NO MATCHES — EVERY INCIDENT IS SEARCHABLE HERE.</span>}</div></div>{relatable.length>12&&!relationQuery&&<button className="xf-view-all" aria-expanded={relationsExpanded} onClick={()=>setRelationsExpanded(v=>!v)}>{relationsExpanded?'SHOW FEWER':`VIEW ALL ${relatable.length} INCIDENTS`}</button>}</div>
     {activity.length>0&&<div className="blackbox-tape">{activity.map(a=><span key={a.id}>{relative(a.createdAt)} AGO // {a.label}{a.editCount&&a.editCount>1?` ×${a.editCount}`:''}</span>)}</div>}
@@ -1481,10 +1635,10 @@ function SignalMini({ws,onOpenSignal}:{ws:WorkspaceState;onOpenSignal:()=>void})
   const [expanded,setExpanded]=useState(false);
   const signals=liveSignals(ws);
   const visible=expanded?signals:signals.slice(0,8);
-  return <SpatialSurface className="xf-feed" group="deck-lower"><div className="panel-title"><Radio size={15}/> SIGNAL LEAK <span>{signals.length} CAPTURES</span></div><div className="feed-list"><div className={`xf-expand ${expanded?'is-open':''}`}><div className="xf-expand-inner">{visible.map(c=><div className={`feed-item ${c.type}`} key={c.id}><i/><div><small>{c.type.toUpperCase()} // {relative(c.createdAt)} AGO</small><p>{c.text}</p></div></div>)}</div></div>{signals.length===0&&<Empty label="NO LEAK" detail="Hotwire is waiting."/>}{signals.length>8&&<button className="xf-view-all" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'SHOW FEWER':`VIEW ALL ${signals.length} CAPTURES`}</button>}<button className="xf-view-all" onClick={onOpenSignal}>OPEN SIGNAL ROOM</button></div></SpatialSurface>;
+  return <SpatialSurface className="xf-feed" group="deck-lower"><div className="panel-title"><Radio size={15}/> SIGNAL LEAK <span>{signals.length} CAPTURES</span></div><div className="feed-list"><div className={`xf-expand ${expanded?'is-open':''}`}><div className="xf-expand-inner">{visible.map(c=><div className={`feed-item ${c.type}`} key={c.id}><i/><div><small>{c.type.toUpperCase()} {c.demoSeed && <DemoTag/>} // {relative(c.createdAt)} AGO</small><p>{c.text}</p></div></div>)}</div></div>{signals.length===0&&<Empty label="NO LEAK" detail="Hotwire is waiting."/>}{signals.length>8&&<button className="xf-view-all" aria-expanded={expanded} onClick={()=>setExpanded(v=>!v)}>{expanded?'SHOW FEWER':`VIEW ALL ${signals.length} CAPTURES`}</button>}<button className="xf-view-all" onClick={onOpenSignal}>OPEN SIGNAL ROOM</button></div></SpatialSurface>;
 }
 
-function AssetCard({asset,incidentName,onPatch,onDelete,onStudio,spatial,onBundle}:{asset:Asset;incidentName?:string;onPatch:(changes:Partial<Asset>)=>void;onDelete:()=>void;onStudio:()=>void;spatial:boolean;onBundle:(otherId:string)=>void}){
+function AssetCard({asset,incidentName,onPatch,onDelete,onStudio,spatial,onBundle,demoWorkspace=false,onOpenSample}:{asset:Asset;incidentName?:string;onPatch:(changes:Partial<Asset>)=>void;onDelete:()=>void;onStudio:()=>void;spatial:boolean;onBundle:(otherId:string)=>void;demoWorkspace?:boolean;onOpenSample?:()=>void}){
   const I=assetIcon(asset.kind);const [blobUrl,setBlobUrl]=useState<string>();
   const [blobState,setBlobState]=useState<'none'|'loading'|'present'|'missing'|'error'>(asset.blobKey?'loading':'none');
   const relinkRef=useRef<HTMLInputElement>(null);
@@ -1494,7 +1648,9 @@ function AssetCard({asset,incidentName,onPatch,onDelete,onStudio,spatial,onBundl
   function save(){if(!blobUrl)return;const a=document.createElement('a');a.href=blobUrl;a.download=asset.name;a.click();}
   async function relink(file?:File){ if(!file||!asset.blobKey)return; try{ await putAssetBlob(asset.blobKey,file); onPatch({size:file.size,mime:file.type||asset.mime}); const url=URL.createObjectURL(file); setBlobUrl(prev=>{if(prev)URL.revokeObjectURL(prev);return url;}); setBlobState('present'); }catch{ setBlobState('error'); } finally{ if(relinkRef.current)relinkRef.current.value=''; } }
   const fileMissing = asset.blobKey!==undefined && (blobState==='missing'||blobState==='error');
-  return <SpatialSurface as="article" group="vault-assets" spatialId={asset.id} spatialDraggable={spatial} onSpatialJoin={onBundle} className={`asset-card source-${asset.source}`}><div className="asset-preview">{asset.kind==='image'&&blobUrl?<img src={blobUrl} alt={asset.name}/>:asset.kind==='audio'&&blobUrl?<audio controls src={blobUrl} aria-label={asset.name}/>:asset.kind==='video'&&blobUrl?<video controls src={blobUrl} aria-label={asset.name}/>:<I/>}</div><small>{asset.kind.toUpperCase()} · {asset.source.toUpperCase()}</small><h3>{asset.name}</h3><p>{incidentName??'UNASSIGNED'}{asset.size?` · ${(asset.size/1024/1024).toFixed(asset.size>1024*1024?1:2)} MB`:''}</p>{fileMissing&&<div className="asset-missing" role="alert"><b>FILE MISSING</b><span>{blobState==='error'?'The stored file could not be read on this device.':'This asset was restored without its file (older backup or another device).'} Re-link the original file or remove the asset.</span><input ref={relinkRef} type="file" hidden onChange={e=>void relink(e.target.files?.[0])}/><button onClick={()=>relinkRef.current?.click()}>RE-LINK FILE</button><button onClick={onDelete}>REMOVE</button></div>}<div className="asset-actions"><button title="Favorite" onClick={()=>onPatch({favorite:!asset.favorite})}><Star size={13} fill={asset.favorite?'currentColor':'none'}/></button>{(href||asset.source==='studio')&&<button title="Open" onClick={open}><ExternalLink size={13}/></button>}{blobUrl&&<button title="Download" onClick={save}><Download size={13}/></button>}<button title={asset.archived?'Restore':'Archive'} onClick={()=>onPatch({archived:!asset.archived})}><Archive size={13}/></button><button title="Delete" onClick={onDelete}><Trash2 size={13}/></button></div></SpatialSurface>;
+  const seeded = demoWorkspace && asset.demoSeed;
+  const sampleAsset = asset.tags.includes('sample-project');
+  return <SpatialSurface as="article" group="vault-assets" spatialId={asset.id} spatialDraggable={spatial} onSpatialJoin={onBundle} className={`asset-card source-${asset.source}`}><div className="asset-preview">{asset.kind==='image'&&blobUrl?<img src={blobUrl} alt={asset.name}/>:asset.kind==='audio'&&blobUrl?<audio controls src={blobUrl} aria-label={asset.name}/>:asset.kind==='video'&&blobUrl?<video controls src={blobUrl} aria-label={asset.name}/>:<I/>}</div><small>{asset.kind.toUpperCase()} · {asset.source.toUpperCase()} {asset.demoSeed && <DemoTag/>}</small><h3>{asset.name}</h3><p>{incidentName??'UNASSIGNED'}{asset.size?` · ${(asset.size/1024/1024).toFixed(asset.size>1024*1024?1:2)} MB`:''}</p>{fileMissing&&<div className="asset-missing" role="alert"><b>FILE MISSING</b><span>{blobState==='error'?'The stored file could not be read on this device.':'This asset was restored without its file (older backup or another device).'} Re-link the original file or remove the asset.</span><input ref={relinkRef} type="file" hidden onChange={e=>void relink(e.target.files?.[0])}/><button onClick={()=>relinkRef.current?.click()}>RE-LINK FILE</button><button onClick={onDelete}>REMOVE</button></div>}<div className="asset-actions"><button title="Favorite" onClick={()=>onPatch({favorite:!asset.favorite})}><Star size={13} fill={asset.favorite?'currentColor':'none'}/></button>{sampleAsset&&onOpenSample&&<button title="Open sample project" onClick={onOpenSample}><Play size={13}/></button>}{(href||asset.source==='studio')&&<button title="Open" onClick={open}><ExternalLink size={13}/></button>}{blobUrl&&<button title="Download" onClick={save}><Download size={13}/></button>}<button disabled={seeded} title={seeded?'Seeded demo content is reset-only':asset.archived?'Restore':'Archive'} onClick={()=>onPatch({archived:!asset.archived})}><Archive size={13}/></button><button disabled={seeded} title={seeded?'Seeded demo content is reset-only':'Delete'} onClick={onDelete}><Trash2 size={13}/></button></div></SpatialSurface>;
 }
 
 function Empty({label,detail}:{label:string;detail:string}) { return <div className="xf-empty"><img className="xf-brand-art xf-brand-art-small" src="/xfactor-mask.jpeg" alt=""/><Sparkles size={22}/><b>{label}</b><p>{detail}</p></div>; }
