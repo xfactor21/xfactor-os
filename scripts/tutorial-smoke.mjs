@@ -32,6 +32,10 @@ try {
   await page.getByRole('button', { name: 'SKIP TOUR' }).click();
 
   console.log('Tutorial browser acceptance passed.');
+  console.log('::notice::TUTORIAL-SMOKE PASS');
+} catch (error) {
+  console.error(`::error::TUTORIAL-SMOKE FAIL: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`);
+  throw error;
 } finally {
   await browser.close();
 }

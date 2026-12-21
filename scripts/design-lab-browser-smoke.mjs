@@ -12,7 +12,7 @@ const studioModes = [
   'screenshotAnnotator', 'gifMaker', 'chartBuilder', 'printLayout', 'modelViewer',
 ];
 
-page.on('pageerror', error => failures.push(`pageerror: ${error.message}`));
+page.on('pageerror', error => { failures.push(`pageerror: ${error.message}`); console.error(`::error::DESIGN-LAB PAGEERROR: ${String(error.message).replace(/\s+/g, ' ').slice(0, 400)}`); });
 
 await page.goto(base, { waitUntil: 'networkidle' });
 await page.getByText('xFACTOR.OS').first().waitFor();
@@ -46,10 +46,20 @@ for (const mode of studioModes) {
     console.log(`PASS: Design Lab mode mounts: ${mode}`);
 
     await page.getByRole('button', { name: /EXIT LAB/i }).click();
-    await page.getByText('xFACTOR.OS').first().waitFor();
+    // Phase 3 (M9): exiting with session changes asks Save/Discard first.
+    // Take the real user path: Save & Exit when the prompt appears.
+    const saveExit = page.getByRole('button', { name: /SAVE & EXIT/i });
+    const shell = page.getByText('xFACTOR.OS').first();
+    await Promise.race([
+      saveExit.waitFor({ state: 'visible', timeout: 15000 }).catch(() => undefined),
+      shell.waitFor({ state: 'visible', timeout: 15000 }).catch(() => undefined),
+    ]);
+    if (await saveExit.isVisible().catch(() => false)) await saveExit.click();
+    await shell.waitFor();
   } catch (error) {
     failures.push(`${mode}: ${error?.message || error}`);
     console.error(`FAIL: Design Lab mode mounts: ${mode}`);
+    console.error(`::error::DESIGN-LAB FAIL: ${mode}: ${String(error?.message || error).replace(/\s+/g, ' ').slice(0, 400)}`);
     break;
   }
 }

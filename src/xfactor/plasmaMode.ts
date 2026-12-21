@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 export type PlasmaPolicy = 'session' | '30m' | 'remember';
-export type PlasmaLook = 'neon-x' | 'pink-riot' | 'afterglow';
+export type PlasmaLook = 'neon-x' | 'pink-riot' | 'afterglow' | 'ultraviolet' | 'acid-rain' | 'mono-x';
+
+export const PLASMA_LOOKS: PlasmaLook[] = ['neon-x', 'pink-riot', 'afterglow', 'ultraviolet', 'acid-rain', 'mono-x'];
 export type SpatialMode = 'normal' | 'plasma' | 'matter';
 export type MatterMaterial = 'plasma' | 'crystal' | 'metal' | 'wood' | 'stone' | 'cloud';
 export type MatterSlot = 'spark' | 'task' | 'note' | 'link' | 'doneTask';
@@ -68,7 +70,7 @@ function readAppearance(): PlasmaAppearance {
   try {
     const raw = localStorage.getItem(APPEARANCE_KEY) || localStorage.getItem(LEGACY_APPEARANCE_KEY) || 'null';
     const parsed = JSON.parse(raw) as Partial<PlasmaAppearance> | null;
-    const look = parsed?.look === 'pink-riot' || parsed?.look === 'afterglow' || parsed?.look === 'neon-x'
+    const look = parsed?.look && PLASMA_LOOKS.includes(parsed.look)
       ? parsed.look
       : DEFAULT_APPEARANCE.look;
     const frost = typeof parsed?.frost === 'number' ? Math.max(0, Math.min(0.75, parsed.frost)) : DEFAULT_APPEARANCE.frost;
@@ -133,7 +135,10 @@ export function usePlasmaMode(incidentId?: string): PlasmaController {
   }, []);
 
   const scheduleTransition = useCallback((fn: () => void, delay: number) => {
-    const timer = window.setTimeout(fn, delay);
+    const timer = window.setTimeout(() => {
+      transitionTimers.current = transitionTimers.current.filter(active => active !== timer);
+      fn();
+    }, delay);
     transitionTimers.current.push(timer);
   }, []);
 
@@ -197,30 +202,20 @@ export function usePlasmaMode(incidentId?: string): PlasmaController {
       setTargetMode(undefined);
     };
 
-    // Paint a stable recast state before destroying or compiling WebGL fields.
-    // Plasma -> Matter intentionally passes through NORMAL for one short frame
-    // so old/new canvases never overlap or fight for the GPU in the click event.
+    // 0.8.2: recast Plasma <-> Matter directly. Passing through NORMAL forced
+    // a provider teardown/recompile cycle and was the source of multi-second
+    // visual instability on some Windows GPUs. NORMAL remains an explicit exit.
     scheduleTransition(() => {
       window.requestAnimationFrame(() => {
-        window.requestAnimationFrame(() => {
-          if (mode === 'normal') {
-            deactivate();
-            scheduleTransition(finish, 180);
-            return;
-          }
-          if (activation.mode !== 'normal') {
-            deactivate();
-            scheduleTransition(() => {
-              activate(undefined, mode);
-              scheduleTransition(finish, 280);
-            }, 120);
-            return;
-          }
-          activate(undefined, mode);
-          scheduleTransition(finish, 280);
-        });
+        if (mode === 'normal') {
+          deactivate();
+          scheduleTransition(finish, 110);
+          return;
+        }
+        activate(undefined, mode);
+        scheduleTransition(finish, activation.mode === 'normal' ? 190 : 145);
       });
-    }, 16);
+    }, 8);
   }, [activation.mode, transitioning, activate, deactivate, scheduleTransition]);
 
   const setPolicy = useCallback((policy: PlasmaPolicy) => {

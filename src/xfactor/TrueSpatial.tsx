@@ -2,8 +2,10 @@ import { createContext, createElement, useContext, useEffect, useState, type Ele
 import { Plasma, PlasmaProvider, type Offset } from '@cruxgarden/plasma-ui';
 import type { PlasmaController, SpatialMode } from './plasmaMode';
 import { loadM6Settings } from './m6Settings';
+import { offsetKey } from './spatialOffsets';
+import { safeSetItem } from './safeStorage';
 
-export type SpatialRoom = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'fabrix' | 'terminal' | 'studio' | 'files' | 'browser' | 'settings';
+export type SpatialRoom = 'deck' | 'piles' | 'signal' | 'vault' | 'tape' | 'trash' | 'fabrix' | 'terminal' | 'studio' | 'files' | 'browser' | 'settings';
 
 type MaterialName = 'plasma' | 'crystal' | 'metal' | 'wood' | 'stone' | 'cloud';
 
@@ -37,9 +39,6 @@ function tintFor(plasma: PlasmaController) {
   return '#ff2aa3';
 }
 
-function offsetKey(room: SpatialRoom, mode: SpatialMode, id: string) {
-  return `xfactor-spatial-offset-v1:${room}:${mode}:${id}`;
-}
 function readOffset(room: SpatialRoom, mode: SpatialMode, id?: string): Offset {
   if (!id || mode === 'normal') return {x:0,y:0};
   try {
@@ -70,6 +69,17 @@ export function SpatialRoomProvider({
   children: ReactNode;
 }) {
   const value = { mode: plasma.mode, room };
+  const [prewarmReady,setPrewarmReady]=useState(false);
+
+  useEffect(() => {
+    if (plasma.mode !== 'normal') { setPrewarmReady(true); return; }
+    let cancelled=false;
+    const idleWindow=window as Window & { requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number; cancelIdleCallback?: (id:number)=>void };
+    const wake=()=>{ if(!cancelled)setPrewarmReady(true); };
+    const idleId=typeof idleWindow.requestIdleCallback==='function' ? idleWindow.requestIdleCallback(wake,{timeout:1800}) : undefined;
+    const timer=idleId===undefined ? window.setTimeout(wake,700) : undefined;
+    return()=>{ cancelled=true; if(timer!==undefined)window.clearTimeout(timer); if(idleId!==undefined)idleWindow.cancelIdleCallback?.(idleId); };
+  }, [plasma.mode, room]);
 
   // Signal owns its specialized renderer. Files/Browser/Settings intentionally
   // stay conventional. Planning surfaces keep ONE provider warm in NORMAL so
@@ -77,7 +87,8 @@ export function SpatialRoomProvider({
   // Workbench is the exception: in NORMAL, keep its CodeMirror/WebContainer
   // runtime free from an invisible WebGL field; Plasma/Matter mounts it on demand.
   const conventionalNormalRoom = room === 'terminal' && plasma.mode === 'normal';
-  if (room === 'signal' || room === 'files' || room === 'browser' || room === 'settings' || conventionalNormalRoom) {
+  const idleNormalRoom = plasma.mode === 'normal' && !prewarmReady;
+  if (room === 'signal' || room === 'files' || room === 'browser' || room === 'settings' || conventionalNormalRoom || idleNormalRoom) {
     return <SpatialContext.Provider value={value}>{children}</SpatialContext.Provider>;
   }
 
@@ -184,7 +195,7 @@ export function SpatialSurface({
     offset={spatialDraggable ? offset : undefined}
     onDragEnd={spatialDraggable ? ((next:Offset)=>{
       setOffset(next);
-      if(spatialId)try{localStorage.setItem(offsetKey(room,mode,spatialId),JSON.stringify(next));}catch{/* enhancement only */}
+      if(spatialId)safeSetItem(offsetKey(room,mode,spatialId),JSON.stringify(next));
     }) : undefined}
     onJoinChange={spatialId&&onSpatialJoin ? ((joined:boolean)=>{
       if(!joined)return;

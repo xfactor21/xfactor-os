@@ -78,6 +78,7 @@ export function linkSpatialEntities(
         stamp: 'PLASMA BUNDLE',
         collapsed: false,
         createdAt: now,
+        updatedAt: now,
       } satisfies Pile;
       target = {...target,pileId:pile.id};
       bundles = bundles.map(bundle => bundle.id === target.id ? target : bundle);

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { Suspense, lazy, useEffect, useState } from 'react';
 import type { CSSProperties, MouseEvent as RMouseEvent, ReactNode } from 'react';
 import type { StudioBoard, StudioMode } from './types';
 import { IMPLEMENTED_MODES } from './types';
@@ -7,31 +7,32 @@ import type { IconName } from '../../design-system/icons/registry';
 import AmbientField from '../../design-system/background/AmbientField';
 import { loadBoards, createBoard, touchBoard, renameBoard, deleteBoard } from './boards';
 import StudioWorkbench from './shared/StudioWorkbench';
-import DrawPaint from './draw/DrawPaint';
-import Wireframe from './Wireframe';
-import Animation from './Animation';
-import VectorEditor from './VectorEditor';
-import DiagramEditor from './DiagramEditor';
-import MoodboardEditor from './MoodboardEditor';
-import PresentationEditor from './PresentationEditor';
-import IconDesignEditor from './IconDesignEditor';
-import ImageConverter from './tools/ImageConverter';
-import PaletteGenerator from './tools/PaletteGenerator';
-import QuickPhotoEditor from './tools/QuickPhotoEditor';
-import PixelArt from './tools/PixelArt';
-import QrGenerator from './tools/QrGenerator';
-import MemeGenerator from './tools/MemeGenerator';
-import FontPairing from './tools/FontPairing';
-import ScreenshotAnnotator from './tools/ScreenshotAnnotator';
-import ChartBuilder from './tools/ChartBuilder';
-import AudioTrimmer from './tools/AudioTrimmer';
-import BackgroundRemover from './tools/BackgroundRemover';
-import LogoMaker from './tools/LogoMaker';
-import GifMaker from './tools/GifMaker';
-import VideoTrimmer from './tools/VideoTrimmer';
-import PdfMarkup from './tools/PdfMarkup';
-import PrintLayout from './tools/PrintLayout';
-import ModelViewer from './tools/ModelViewer';
+const DrawPaint = lazy(() => import('./draw/DrawPaint'));
+const Wireframe = lazy(() => import('./Wireframe'));
+const Animation = lazy(() => import('./Animation'));
+const VectorEditor = lazy(() => import('./VectorEditor'));
+const DiagramEditor = lazy(() => import('./DiagramEditor'));
+const MoodboardEditor = lazy(() => import('./MoodboardEditor'));
+import { safeSetItem } from '../../xfactor/safeStorage';
+const PresentationEditor = lazy(() => import('./PresentationEditor'));
+const IconDesignEditor = lazy(() => import('./IconDesignEditor'));
+const ImageConverter = lazy(() => import('./tools/ImageConverter'));
+const PaletteGenerator = lazy(() => import('./tools/PaletteGenerator'));
+const QuickPhotoEditor = lazy(() => import('./tools/QuickPhotoEditor'));
+const PixelArt = lazy(() => import('./tools/PixelArt'));
+const QrGenerator = lazy(() => import('./tools/QrGenerator'));
+const MemeGenerator = lazy(() => import('./tools/MemeGenerator'));
+const FontPairing = lazy(() => import('./tools/FontPairing'));
+const ScreenshotAnnotator = lazy(() => import('./tools/ScreenshotAnnotator'));
+const ChartBuilder = lazy(() => import('./tools/ChartBuilder'));
+const AudioTrimmer = lazy(() => import('./tools/AudioTrimmer'));
+const BackgroundRemover = lazy(() => import('./tools/BackgroundRemover'));
+const LogoMaker = lazy(() => import('./tools/LogoMaker'));
+const GifMaker = lazy(() => import('./tools/GifMaker'));
+const VideoTrimmer = lazy(() => import('./tools/VideoTrimmer'));
+const PdfMarkup = lazy(() => import('./tools/PdfMarkup'));
+const PrintLayout = lazy(() => import('./tools/PrintLayout'));
+const ModelViewer = lazy(() => import('./tools/ModelViewer'));
 import { SpatialRoomProvider, SpatialSurface } from '../../xfactor/TrueSpatial';
 import GlobalSpatialToggle from '../../xfactor/GlobalSpatialToggle';
 import type { PlasmaController } from '../../xfactor/plasmaMode';
@@ -90,7 +91,7 @@ function seedFromLegacyIfNeeded(): StudioBoard[] {
   const board = createBoard('Imported Legacy Board', 'wireframe');
   seedBoardId = board.id;
   try {
-    localStorage.setItem(`xos-studio-wf-${board.id}`, legacy);
+    safeSetItem(`xos-studio-wf-${board.id}`, legacy);
   } catch {
     /* best-effort legacy migration */
   }
@@ -158,7 +159,7 @@ export default function Studio({ active, plasma, onBundle, bundleLabel }: { acti
           <Icon name="designStudio" size={18} /> xFACTOR DESIGN LAB <span style={{ opacity: 0.5, fontWeight: 400 }}>/ {openBoard.name}</span>
         </h2>
         <StudioWorkbench boardName={openBoard.name} modeLabel={MODE_META[openBoard.mode].label} onExit={exitToBoards}>
-          {tool}
+          <Suspense fallback={<div className="xf-deferred-room" role="status"><span>LOADING TOOL…</span><small>TOOLS WAKE ONLY WHEN YOU OPEN THEM.</small></div>}>{tool}</Suspense>
         </StudioWorkbench>
       </section>
     );

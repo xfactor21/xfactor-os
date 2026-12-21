@@ -1,7 +1,9 @@
-import { useMemo, useState } from 'react';
-import { Archive, ArrowLeft, ArrowRight, BookMarked, Code2, Download, ExternalLink, Globe2, Image, RefreshCw, Search, Star, Video } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Archive, ArrowLeft, ArrowRight, BookMarked, Code2, Download, ExternalLink, Globe2, Image, MonitorSmartphone, RefreshCw, Search, Star, Video } from 'lucide-react';
 import type { AssetKind } from './domain';
 import { loadM6Settings } from './m6Settings';
+import { safeSetItem } from './safeStorage';
+import { CaptureError, captureErrorStatus, classifyEmbed, parseBrowserUrl, sandboxFor, type EmbedState } from './browserHardening';
 import { isTauri } from '../lib/platform';
 import NativeBrowserSurface, { nativeBrowserBack, nativeBrowserForward, nativeBrowserNavigate, nativeBrowserReload } from './NativeBrowserSurface';
 
@@ -15,12 +17,7 @@ const BOOKMARK_KEY = 'xfactor-m6-browser-bookmarks-v1';
 function loadBookmarks(): Bookmark[] {
   try { const raw=JSON.parse(localStorage.getItem(BOOKMARK_KEY)||'[]'); return Array.isArray(raw)?raw:[]; } catch { return []; }
 }
-function saveBookmarks(items: Bookmark[]) { localStorage.setItem(BOOKMARK_KEY, JSON.stringify(items.slice(0,250))); }
-function normalizeUrl(raw: string) {
-  const value=raw.trim();
-  if (!value) return 'https://planet-x.co';
-  try { return new URL(/^https?:\/\//i.test(value)?value:'https://'+value).toString(); } catch { return 'https://planet-x.co'; }
-}
+function saveBookmarks(items: Bookmark[]) { safeSetItem(BOOKMARK_KEY, JSON.stringify(items.slice(0,250))); }
 function filenameFromUrl(url:string,fallback='capture.html'){ try { const u=new URL(url); const leaf=u.pathname.split('/').filter(Boolean).pop(); return leaf || fallback; } catch { return fallback; } }
 
 export default function BrowserRoom({
@@ -43,6 +40,10 @@ export default function BrowserRoom({
   const [media,setMedia]=useState<MediaHit[]>([]);
   const [panel,setPanel]=useState<'tools'|'bookmarks'|'source'>('tools');
   const [webReloadKey,setWebReloadKey]=useState(0);
+  const [urlError,setUrlError]=useState<string>();
+  const [embedState,setEmbedState]=useState<EmbedState>('loading');
+  const frameRef=useRef<HTMLIFrameElement>(null);
+  const embedTimer=useRef<number | null>(null);
   const nativeBrowser=isTauri();
 
   async function invokeDesktop<T>(command:string,args:Record<string,unknown>):Promise<T>{
@@ -54,7 +55,15 @@ export default function BrowserRoom({
   const host=useMemo(()=>{try{return new URL(current).host}catch{return current}},[current]);
 
   function navigate(raw=address) {
-    const url=normalizeUrl(raw);
+    const parsed=parseBrowserUrl(raw);
+    if(!parsed.ok){
+      // Honest inline error: an invalid URL never silently navigates.
+      setUrlError(parsed.error);
+      setStatus('INVALID URL');
+      return;
+    }
+    setUrlError(undefined);
+    const url=parsed.url;
     const next=[...history.slice(0,historyIndex+1),url];
     setHistory(next);setHistoryIndex(next.length-1);setCurrent(url);setAddress(url);
     if(nativeBrowser){
@@ -64,7 +73,9 @@ export default function BrowserRoom({
   }
 
   async function openIsolated(raw=current) {
-    const url=normalizeUrl(raw);
+    const parsed=parseBrowserUrl(raw);
+    if(!parsed.ok){setUrlError(parsed.error);return;}
+    const url=parsed.url;
     if(!isTauri()){window.open(url,'_blank','noopener,noreferrer');return;}
     try {
       const { WebviewWindow } = await import('@tauri-apps/api/webviewWindow');
@@ -88,8 +99,35 @@ export default function BrowserRoom({
     setWebReloadKey(value=>value+1);
   }
   function syncNativeNavigation(url:string){
-    const normalized=normalizeUrl(url);
-    setCurrent(normalized);setAddress(normalized);
+    const parsed=parseBrowserUrl(url);
+    if(!parsed.ok)return;
+    setCurrent(parsed.url);setAddress(parsed.url);
+  }
+
+  // Embed-blocked detection (M10): if the frame never loads, or loads
+  // an empty about:blank document, the site refused embedding
+  // (X-Frame-Options / frame-ancestors / COEP) and the room offers
+  // Capture / Open natively / Open in new tab instead of a blank frame.
+  useEffect(()=>{
+    if(nativeBrowser)return;
+    setEmbedState('loading');
+    if(embedTimer.current)window.clearTimeout(embedTimer.current);
+    embedTimer.current=window.setTimeout(()=>{
+      setEmbedState(prev=>classifyEmbed({loadFired:prev==='loaded',timedOut:true}));
+    },7000);
+    return()=>{if(embedTimer.current)window.clearTimeout(embedTimer.current);};
+  },[current,webReloadKey,nativeBrowser]);
+
+  function onFrameLoad(){
+    if(embedTimer.current)window.clearTimeout(embedTimer.current);
+    let documentUrl: string | null = null;
+    let bodyChildCount: number | null = null;
+    try{
+      const doc=frameRef.current?.contentDocument;
+      documentUrl=doc?.URL ?? null;
+      bodyChildCount=doc?.body?.childElementCount ?? null;
+    }catch{ /* cross-origin document: load fired, treat as loaded */ }
+    setEmbedState(classifyEmbed({loadFired:true,timedOut:false,documentUrl,bodyChildCount}));
   }
 
   async function fetchHtml(url=current) {
@@ -97,12 +135,19 @@ export default function BrowserRoom({
       const result=await invokeDesktop<DesktopHtml>('browser_fetch_html',{url});
       return {text:result.text,finalUrl:result.finalUrl};
     }
-    const response=await fetch(url,{credentials:'omit',redirect:'follow'});
-    if(!response.ok)throw new Error('HTTP '+response.status);
+    let response: Response;
+    try{
+      response=await fetch(url,{credentials:'omit',redirect:'follow'});
+    }catch(err){
+      // A TypeError from fetch here is the CORS/network wall; classify
+      // it so the room can explain the actual next step (M10).
+      throw new CaptureError('cors', err instanceof Error ? err.message : 'fetch failed');
+    }
+    if(!response.ok)throw new CaptureError('http',`HTTP ${response.status}`,response.status);
     const type=response.headers.get('content-type')||'';
-    if(!type.includes('text/html'))throw new Error('Not HTML ('+(type||'unknown type')+')');
+    if(!type.includes('text/html'))throw new CaptureError('not-html',type||'unknown type');
     const text=await response.text();
-    if(text.length>4_000_000)throw new Error('Page exceeds the 4 MB capture safety cap.');
+    if(text.length>4_000_000)throw new CaptureError('too-large','4 MB capture safety cap');
     return {text,finalUrl:response.url||url};
   }
 
@@ -121,7 +166,7 @@ export default function BrowserRoom({
   async function inspectPage() {
     setStatus('FETCHING PAGE...');
     try { const result=await fetchHtml();setSource(result.text);scanMedia(result.text,result.finalUrl);setPanel('source');setStatus('PAGE SOURCE READY'); }
-    catch(err){setStatus('CAPTURE BLOCKED: '+(err instanceof Error?err.message:String(err)))}
+    catch(err){setStatus(captureErrorStatus(err))}
   }
 
   function bookmark() {
@@ -136,7 +181,7 @@ export default function BrowserRoom({
       const result=await fetchHtml();
       await onVaultBlob(filenameFromUrl(result.finalUrl,'page')+'.html',new Blob([result.text],{type:'text/html'}),'document',['browser-offline','web-page']);
       scanMedia(result.text,result.finalUrl);setSource(result.text);setStatus('PAGE SAVED TO VAULT');
-    } catch(err){setStatus('ARCHIVE BLOCKED: '+(err instanceof Error?err.message:String(err)))}
+    } catch(err){setStatus(captureErrorStatus(err))}
   }
 
   async function captureProject() {
@@ -158,7 +203,7 @@ export default function BrowserRoom({
       const payload={format:'xfactor-site-capture-v1',capturedAt:new Date().toISOString(),root:start.toString(),depth:settings.browserCaptureDepth,pages};
       await onVaultBlob(start.hostname+'-site-capture.json',new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),'code',['browser-project','offline-site']);
       setStatus('PROJECT CAPTURED · '+pages.length+' PAGES');
-    } catch(err){setStatus('PROJECT CAPTURE BLOCKED: '+(err instanceof Error?err.message:String(err)))}
+    } catch(err){setStatus(captureErrorStatus(err))}
   }
 
   async function saveComponent() {
@@ -172,7 +217,7 @@ export default function BrowserRoom({
       const bundle='<!-- Captured from '+result.finalUrl+' selector: '+selector+' -->\n'+node.outerHTML;
       await onVaultBlob('component-'+(selector.replace(/[^a-z0-9_-]+/gi,'-').slice(0,60)||'capture')+'.html',new Blob([bundle],{type:'text/html'}),'code',['component','browser-audit']);
       setStatus('COMPONENT SAVED TO VAULT');
-    } catch(err){setStatus('COMPONENT AUDIT BLOCKED: '+(err instanceof Error?err.message:String(err)))}
+    } catch(err){setStatus(captureErrorStatus(err))}
   }
 
   async function vaultMedia(hit:MediaHit){
@@ -185,12 +230,14 @@ export default function BrowserRoom({
         blob=new Blob([new Uint8Array(result.bytes)],{type:result.contentType||'application/octet-stream'});
         finalUrl=result.finalUrl||hit.url;
       }else{
-        const r=await fetch(hit.url,{credentials:'omit'});if(!r.ok)throw new Error('HTTP '+r.status);
-        blob=await r.blob();if(blob.size>12_000_000)throw new Error('Asset exceeds 12 MB capture cap.');
+        let r: Response;
+        try{ r=await fetch(hit.url,{credentials:'omit'}); }catch(err){ throw new CaptureError('cors', err instanceof Error ? err.message : 'fetch failed'); }
+        if(!r.ok)throw new CaptureError('http',`HTTP ${r.status}`,r.status);
+        blob=await r.blob();if(blob.size>12_000_000)throw new CaptureError('too-large','12 MB capture cap');
       }
       await onVaultBlob(filenameFromUrl(finalUrl,'asset-'+Date.now()),blob,kind,['browser-asset']);
       setStatus('ASSET SAVED TO VAULT');
-    } catch { onVaultReference(filenameFromUrl(hit.url),hit.url,kind,['browser-asset','remote-reference']);setStatus('REMOTE ASSET SAVED AS VAULT REFERENCE'); }
+    } catch(err) { onVaultReference(filenameFromUrl(hit.url),hit.url,kind,['browser-asset','remote-reference']);setStatus(`${captureErrorStatus(err)} REMOTE ASSET SAVED AS VAULT REFERENCE INSTEAD.`); }
   }
 
   return <section className="xf-page m6-browser-room">
@@ -198,10 +245,11 @@ export default function BrowserRoom({
 
     <div className="m6-browser-chrome">
       <div className="m6-browser-nav"><button disabled={!nativeBrowser&&!canBack} onClick={back}><ArrowLeft/></button><button disabled={!nativeBrowser&&!canForward} onClick={forward}><ArrowRight/></button><button onClick={reloadPage}><RefreshCw/></button></div>
-      <div className="m6-address"><Globe2/><input value={address} onChange={e=>setAddress(e.target.value)} onKeyDown={e=>{if(e.key==='Enter')navigate()}}/><button onClick={()=>navigate()}>GO</button></div>
+      <div className="m6-address"><Globe2/><input value={address} aria-invalid={urlError?true:undefined} onChange={e=>{setAddress(e.target.value);setUrlError(undefined);}} onKeyDown={e=>{if(e.key==='Enter')navigate()}}/><button onClick={()=>navigate()}>GO</button></div>
       <button className="m6-bookmark" onClick={bookmark}><Star size={15}/> SAVE SITE</button>
       <button className="m6-browser-isolated" onClick={()=>void openIsolated()}><ExternalLink size={15}/> {isTauri()?'OPEN ISOLATED':'OPEN TAB'}</button>
     </div>
+    {urlError&&<div className="m6-browser-url-error" role="alert">{urlError} The current page was not changed.</div>}
 
     <div className="m6-browser-status"><b>{host}</b><span>{status}</span><small>{nativeBrowser?'DESKTOP: NATIVE CHILD WEBVIEW · REMOTE CONTENT HAS NO FILESYSTEM / DIALOG / IPC CAPABILITY · ':'WEB PREVIEW: EMBEDDING DEPENDS ON THE SITE · USE DESKTOP xBROWSER FOR SITES THAT BLOCK FRAMES · '}CAPTURE USES A BOUNDED PUBLIC-NETWORK FETCHER · NO AUTH/DRM BYPASS</small></div>
 
@@ -209,7 +257,9 @@ export default function BrowserRoom({
       <section className={`m6-browser-frame ${nativeBrowser?'native':''}`}>
         {nativeBrowser
           ? <NativeBrowserSurface url={current} host={host} onNavigation={syncNativeNavigation} onStatus={setStatus}/>
-          : <><iframe key={`${current}:${webReloadKey}`} title="xFactor browser web preview" src={current} sandbox="allow-scripts allow-forms allow-same-origin allow-popups allow-downloads"/><div className="m7-web-frame-note">WEB PREVIEW · SOME SITES BLOCK EMBEDDING · DESKTOP xBROWSER USES A NATIVE WEBVIEW</div></>}
+          : <><iframe ref={frameRef} key={`${current}:${webReloadKey}`} title="xFactor browser web preview" src={current} sandbox={sandboxFor(current,window.location.origin)} onLoad={onFrameLoad}/>{embedState==='blocked'
+            ? <div className="m6-embed-blocked" role="alert"><b>THIS SITE REFUSES TO EMBED</b><p>{host} blocks framed previews (X-Frame-Options, frame-ancestors, or cross-origin isolation). The page itself is fine — pick another way in:</p><div><button onClick={()=>void archivePage()}><Archive size={13}/> CAPTURE PAGE TO VAULT</button><button onClick={()=>void openIsolated()}><MonitorSmartphone size={13}/> OPEN NATIVELY</button><button onClick={()=>window.open(current,'_blank','noopener,noreferrer')}><ExternalLink size={13}/> OPEN IN NEW TAB</button></div></div>
+            : <div className="m7-web-frame-note">{embedState==='loading'?'WEB PREVIEW LOADING · IF THE FRAME STAYS BLANK THE SITE IS BLOCKING EMBEDS':'WEB PREVIEW · SOME SITES BLOCK EMBEDDING · DESKTOP xBROWSER USES A NATIVE WEBVIEW'}</div>}</>}
       </section>
       <aside className="m6-browser-tools">
         <div className="m6-browser-tabs"><button className={panel==='tools'?'active':''} onClick={()=>setPanel('tools')}>TOOLS</button><button className={panel==='bookmarks'?'active':''} onClick={()=>setPanel('bookmarks')}>BOOKMARKS</button><button className={panel==='source'?'active':''} onClick={()=>setPanel('source')}>SOURCE</button></div>
@@ -218,6 +268,7 @@ export default function BrowserRoom({
           <button onClick={()=>void captureProject()}><Download/><div><b>CAPTURE SITE AS PROJECT</b><span>Bounded same-origin crawl using your Settings depth/page cap.</span></div></button>
           <button onClick={()=>void inspectPage()}><Search/><div><b>SCAN PAGE ASSETS</b><span>Find directly referenced images, media, scripts and styles.</span></div></button>
           <div className="m6-component-audit"><Code2/><input value={selector} onChange={e=>setSelector(e.target.value)} placeholder=".component, #hero, article"/><button onClick={()=>void saveComponent()}>SAVE COMPONENT</button></div>
+          <div className="m6-embed-note"><b>WHICH SITES EMBED ON THE WEB</b><p>xFactor.OS runs cross-origin isolated (COEP require-corp) for the Workbench runtime. On the web, the preview embeds sites that allow framing and serve embeddable resources: same-origin pages, and cross-origin sites without X-Frame-Options / frame-ancestors restrictions whose subresources carry CORP or CORS headers. Sites that refuse framing — most banks, social networks, and login walls — show the embed-blocked panel instead of a blank frame. The desktop Browser uses a native webview and is not bound by frame restrictions. Capture works on any publicly fetchable HTML the site's CORS policy allows; blocked captures say exactly why.</p></div>
           {media.length>0&&<div className="m6-media-list"><b>PAGE ASSETS // {media.length}</b>{media.slice(0,40).map(hit=>{const I=hit.kind==='image'?Image:hit.kind==='video'||hit.kind==='audio'?Video:Code2;return <button key={hit.url} onClick={()=>void vaultMedia(hit)}><I/><span>{filenameFromUrl(hit.url)}</span><small>{hit.kind.toUpperCase()}</small></button>})}</div>}
         </div>}
         {panel==='bookmarks'&&<div className="m6-bookmark-list">{bookmarks.length?bookmarks.map(b=><button key={b.id} onClick={()=>navigate(b.url)}><BookMarked/><span>{b.title}</span><small>{b.url}</small></button>):<div className="m6-browser-empty">SAVE A SITE AND IT BECOMES A FIRST-CLASS REFERENCE HERE AND IN THE VAULT.</div>}</div>}

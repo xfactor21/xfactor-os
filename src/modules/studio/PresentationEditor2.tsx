@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { PointerEvent as RPointerEvent } from 'react';
 import { PDFDocument, StandardFonts, rgb } from 'pdf-lib';
 import Icon from '../../design-system/icons/Icon';
+import { safeSetItem } from '../../xfactor/safeStorage';
 
 type Align = 'left' | 'center' | 'right';
 type BlockKind = 'text' | 'image';
@@ -26,7 +27,7 @@ export default function PresentationEditor2({boardId,onExit}:{boardId:string;onE
   const [deck,setDeck]=useState<Deck>(()=>load(boardId)); const [idx,setIdx]=useState(0); const [sel,setSel]=useState<string|null>(null); const [present,setPresent]=useState(false); const [zoom,setZoom]=useState(1); const [exporting,setExporting]=useState(false);
   const [history,setHistory]=useState<Deck[]>([]); const [future,setFuture]=useState<Deck[]>([]); const stageRef=useRef<HTMLDivElement>(null); const fileRef=useRef<HTMLInputElement>(null); const drag=useRef<{id:string;ox:number;oy:number}|null>(null); const resize=useRef<string|null>(null);
   const current=deck.slides[idx]||deck.slides[0]; const selected=current?.blocks.find(b=>b.id===sel)||null;
-  useEffect(()=>{localStorage.setItem(key(boardId),JSON.stringify(deck));},[deck,boardId]);
+  useEffect(()=>{safeSetItem(key(boardId),JSON.stringify(deck));},[deck,boardId]);
   const commit=(fn:(d:Deck)=>Deck)=>setDeck(d=>{setHistory(h=>[...h.slice(-39),d]);setFuture([]);return fn(d);});
   const undo=()=>setHistory(h=>{if(!h.length)return h;const prev=h[h.length-1];setFuture(f=>[deck,...f]);setDeck(prev);return h.slice(0,-1);});
   const redo=()=>setFuture(f=>{if(!f.length)return f;const next=f[0];setHistory(h=>[...h,deck]);setDeck(next);return f.slice(1);});

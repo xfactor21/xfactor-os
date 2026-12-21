@@ -8,6 +8,7 @@
 //   npm version minor                       # bumps package.json, then runs this
 //                                            # automatically via the "version" hook below
 import { readFileSync, writeFileSync } from 'node:fs';
+import { execSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
@@ -62,4 +63,29 @@ if (!cargoLockVersionRe.test(cargoLock)) {
 }
 writeFileSync(cargoLockPath, cargoLock.replace(cargoLockVersionRe, `$1"${version}"`));
 
-console.log(`sync-version: all release metadata now at ${version}`);
+// fabriX manifest: the suite registry reads the same release version.
+const fabrixManifestPath = path.join(root, 'fabrix.manifest.json');
+const fabrixManifest = JSON.parse(readFileSync(fabrixManifestPath, 'utf8'));
+fabrixManifest.version = version;
+writeFileSync(fabrixManifestPath, `${JSON.stringify(fabrixManifest, null, 2)}\n`);
+
+// Build stamp (Phase 5, P1): {version, build, commit, date} — the single
+// identity Vite injects into the header, About block, boot shell, and
+// title. Build = GitHub Actions run number in CI; local runs stamp
+// `dev-<shortSHA>`. The stamp file is a build artifact (gitignored);
+// vite.config.ts recomputes the same identity when it is absent.
+function gitShortSha() {
+  try { return execSync('git rev-parse --short HEAD', { cwd: root, encoding: 'utf8' }).trim() || 'unknown'; }
+  catch { return 'unknown'; }
+}
+const commit = process.env.GITHUB_SHA?.slice(0, 7) || gitShortSha();
+const runNumber = process.env.XFACTOR_BUILD || process.env.GITHUB_RUN_NUMBER;
+const buildStamp = {
+  version,
+  build: runNumber ? String(runNumber) : `dev-${commit}`,
+  commit,
+  date: new Date().toISOString().slice(0, 10),
+};
+writeFileSync(path.join(root, 'src', 'xfactor', 'buildStamp.json'), `${JSON.stringify(buildStamp, null, 2)}\n`);
+
+console.log(`sync-version: all release metadata now at ${version} (Build ${buildStamp.build}, commit ${buildStamp.commit})`);

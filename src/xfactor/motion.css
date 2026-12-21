@@ -1,0 +1,858 @@
+/*
+ * Motion primitives (Phase 3 motion pass).
+ *
+ * Timings/easings are the motion-design skill's 24-primitive
+ * reference values verbatim. Transform/opacity only (plus
+ * grid-template-rows for expand/accordion and stroke-dashoffset
+ * for the success tick, both on the skill's allowed list).
+ * Every transition is interruptible. Reduced motion — OS setting
+ * or the in-app toggle (html[data-xf-motion="reduced"]) — collapses
+ * each primitive to its instant end state with no spatial travel.
+ *
+ * Spatial surfaces own card transforms; primitives below apply to
+ * chrome and to card grab state via the .shard-inner wrapper, never
+ * competing for the same element's transform.
+ */
+
+:root {
+  --xf-ease-press: cubic-bezier(0.2, 0, 0, 1);
+  --xf-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --xf-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --xf-ease-roll: cubic-bezier(0.22, 1, 0.36, 1);
+  --xf-ease-tooltip: cubic-bezier(0.34, 1.45, 0.64, 1);
+}
+
+/* ---------- Button Press: 0.95 in 85–100ms, spring back 280ms ---------- */
+.xf-root button,
+.xf-tour-card button,
+.xf-studio-shell button {
+  will-change: transform;
+  user-select: none;
+  transition: transform 280ms var(--xf-ease-spring);
+}
+.xf-root button:active:not(:disabled),
+.xf-tour-card button:active:not(:disabled),
+.xf-studio-shell button:active:not(:disabled) {
+  transform: scale(0.95);
+  transition: transform 90ms var(--xf-ease-press);
+}
+/* Cards own their transforms through spatial surfaces — no press scale. */
+.xf-root .xf-shard:active,
+.xf-root .xf-true-spatial:active {
+  transform: none;
+}
+
+/* ---------- Focus visibility (M9) ---------- */
+.xf-root :focus-visible,
+.xf-tour-card :focus-visible {
+  outline: 2px solid var(--xf-pink, #ff2e93);
+  outline-offset: 2px;
+}
+.xf-shard:focus-visible {
+  outline: 2px solid var(--xf-pink, #ff2e93);
+  outline-offset: 3px;
+}
+
+/* ---------- Drag to Reorder (grab state via wrapper) ---------- */
+.shard-inner {
+  display: block;
+  height: 100%;
+  transition: transform 230ms var(--xf-ease-press), box-shadow 230ms var(--xf-ease-press), opacity 230ms var(--xf-ease-press);
+}
+.xf-shard.dragging {
+  z-index: 30;
+}
+.xf-shard.dragging .shard-inner {
+  transform: scale(1.05);
+  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--xf-pink, #ff2e93);
+}
+/* Siblings part while a card is grabbed. */
+.xf-floor.is-dragging .xf-shard:not(.dragging) .shard-inner {
+  transform: scale(0.99);
+  opacity: 0.85;
+}
+
+/* ---------- Long Press: 400ms sink to 0.95, lift 1.05, siblings dim ---------- */
+.xf-shard.long-pressing .shard-inner {
+  transform: scale(0.95);
+  transition: transform 400ms var(--xf-ease-press);
+}
+.xf-shard.long-pressed .shard-inner {
+  transform: scale(1.05);
+  box-shadow: 0 22px 44px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--xf-pink, #ff2e93);
+  transition: transform 280ms var(--xf-ease-spring);
+}
+.xf-floor.has-long-press .xf-shard:not(.long-pressing):not(.long-pressed) .shard-inner {
+  opacity: 0.32;
+  transform: scale(0.98);
+}
+
+/* ---------- Card Expand: 350ms grid-rows 0fr→1fr ---------- */
+.xf-expand {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 350ms var(--xf-ease-out);
+}
+.xf-expand.is-open {
+  grid-template-rows: 1fr;
+}
+.xf-expand-inner {
+  overflow: hidden;
+  min-height: 0;
+  opacity: 0.4;
+  transition: opacity 350ms var(--xf-ease-out);
+}
+.xf-expand.is-open .xf-expand-inner {
+  opacity: 1;
+}
+.xf-expand:not(.is-open) .xf-expand-inner {
+  max-height: 0;
+}
+/* Collapsed expand still shows the capped list (tasks/relations/signal
+   render their capped slice when closed), so closed = natural height
+   for those lists; expansion animates the full list in. */
+.blackbox-loops .xf-expand:not(.is-open),
+.blackbox-relations .xf-expand:not(.is-open),
+.feed-list .xf-expand:not(.is-open) {
+  grid-template-rows: 1fr;
+}
+.blackbox-loops .xf-expand:not(.is-open) .xf-expand-inner,
+.blackbox-relations .xf-expand:not(.is-open) .xf-expand-inner,
+.feed-list .xf-expand:not(.is-open) .xf-expand-inner {
+  max-height: none;
+  opacity: 1;
+}
+
+/* ---------- Accordion: chevron 180° 320ms + grid-rows 320ms ---------- */
+.xf-accordion-chevron {
+  transition: transform 320ms var(--xf-ease-out);
+  flex: none;
+}
+.is-open > .xf-accordion-head .xf-accordion-chevron,
+.xf-help-section.is-open .xf-accordion-chevron {
+  transform: rotate(180deg);
+}
+.xf-accordion-body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 320ms var(--xf-ease-out);
+}
+.is-open > .xf-accordion-body,
+.xf-help-section.is-open .xf-accordion-body {
+  grid-template-rows: 1fr;
+}
+.xf-accordion-inner {
+  overflow: hidden;
+  min-height: 0;
+}
+.xf-accordion-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background: none;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+}
+.xf-accordion-head > div {
+  flex: 1;
+}
+
+/* ---------- Toast stack: 64px slide-up 340ms, older recedes ---------- */
+.xf-toast-stack {
+  position: fixed;
+  z-index: 9999;
+  right: 18px;
+  top: 58px;
+  display: grid;
+  gap: 8px;
+  justify-items: end;
+}
+.xf-toast-stack .xf-toast {
+  position: relative;
+  right: auto;
+  top: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  animation: xf-toast-in 340ms var(--xf-ease-out);
+  transition: transform 340ms var(--xf-ease-out), opacity 340ms var(--xf-ease-out);
+}
+.xf-toast-stack .xf-toast.is-receded {
+  transform: scale(0.92) translate3d(0, -14px, 0);
+  opacity: 0.55;
+}
+@keyframes xf-toast-in {
+  from { transform: translate3d(0, 64px, 0); opacity: 0; }
+  to { transform: translate3d(0, 0, 0); opacity: 1; }
+}
+.xf-toast-success {
+  border-color: rgba(0, 240, 255, 0.5);
+  color: #bffbff;
+}
+
+/* ---------- Success Tick: 470ms two-stage stroke draw ---------- */
+.xf-success-tick {
+  width: 22px;
+  height: 22px;
+  flex: none;
+}
+.xf-tick-circle {
+  fill: none;
+  stroke: var(--xf-cyan, #00f0ff);
+  stroke-width: 2.5;
+  stroke-dasharray: 132;
+  stroke-dashoffset: 132;
+  transform: rotate(-90deg);
+  transform-origin: center;
+  animation: xf-tick-circle 250ms cubic-bezier(0.65, 0, 0.35, 1) forwards;
+}
+.xf-tick-check {
+  fill: none;
+  stroke: var(--xf-pink, #ff2e93);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 30;
+  stroke-dashoffset: 30;
+  animation: xf-tick-check 240ms var(--xf-ease-roll) 230ms forwards;
+}
+@keyframes xf-tick-circle { to { stroke-dashoffset: 0; } }
+@keyframes xf-tick-check { to { stroke-dashoffset: 0; } }
+
+/* ---------- Rolling Number: 100ms stagger, 380–450ms drums ---------- */
+.xf-rolling {
+  font-variant-numeric: tabular-nums;
+  display: inline-flex;
+  align-items: baseline;
+}
+.xf-rolling-drums {
+  display: inline-flex;
+  align-items: baseline;
+}
+.xf-rolling-mask {
+  display: inline-block;
+  height: 1.2em;
+  overflow: hidden;
+  vertical-align: baseline;
+}
+.xf-rolling-strip {
+  display: flex;
+  flex-direction: column;
+  transition: transform 420ms var(--xf-ease-roll);
+}
+.xf-rolling-digit {
+  height: 1.2em;
+  line-height: 1.2em;
+  display: block;
+  text-align: center;
+}
+.xf-rolling-sep {
+  display: inline-block;
+}
+
+/* ---------- Tooltip: arrow-anchored, 220ms in / 140ms out ---------- */
+.xf-tooltip-anchor {
+  position: relative;
+  display: inline-flex;
+}
+.xf-tooltip {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  transform: translateX(-50%);
+  transform-origin: 50% calc(100% + 6px);
+  width: max-content;
+  max-width: 300px;
+  padding: 8px 10px;
+  background: #111118;
+  border: 1px solid rgba(255, 46, 147, 0.45);
+  color: #f2e9f0;
+  font: 600 10px/1.5 'IBM Plex Mono', monospace;
+  letter-spacing: 0.02em;
+  z-index: 12000;
+  animation: xf-tooltip-in 220ms var(--xf-ease-tooltip);
+  pointer-events: none;
+  white-space: normal;
+}
+.xf-tooltip-arrow {
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  width: 8px;
+  height: 8px;
+  transform: translate(-50%, -4px) rotate(45deg);
+  background: #111118;
+  border-right: 1px solid rgba(255, 46, 147, 0.45);
+  border-bottom: 1px solid rgba(255, 46, 147, 0.45);
+}
+@keyframes xf-tooltip-in {
+  from { transform: translateX(-50%) translateY(6px) scale(0.65); opacity: 0; }
+  to { transform: translateX(-50%) translateY(0) scale(1); opacity: 1; }
+}
+
+/* ---------- Slider: thumb 1.40 on grab + trailing bubble ---------- */
+.xf-motion-slider {
+  position: relative;
+  display: block;
+  width: 100%;
+}
+.xf-motion-slider input[type='range'] {
+  width: 100%;
+}
+.xf-motion-slider input[type='range']::-webkit-slider-thumb {
+  transition: transform 180ms var(--xf-ease-spring), box-shadow 180ms var(--xf-ease-spring);
+}
+.xf-motion-slider.is-active input[type='range']::-webkit-slider-thumb {
+  transform: scale(1.4);
+  box-shadow: 0 0 0 6px rgba(255, 46, 147, 0.22);
+}
+.xf-motion-slider input[type='range']::-moz-range-thumb {
+  transition: transform 180ms var(--xf-ease-spring), box-shadow 180ms var(--xf-ease-spring);
+}
+.xf-motion-slider.is-active input[type='range']::-moz-range-thumb {
+  transform: scale(1.4);
+  box-shadow: 0 0 0 6px rgba(255, 46, 147, 0.22);
+}
+.xf-slider-bubble {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  transform: translateX(-50%) scale(0.7);
+  opacity: 0;
+  padding: 3px 7px;
+  background: #111118;
+  border: 1px solid rgba(255, 46, 147, 0.5);
+  color: #fff;
+  font: 700 9px 'IBM Plex Mono', monospace;
+  pointer-events: none;
+  transition: transform 180ms var(--xf-ease-spring), opacity 180ms var(--xf-ease-spring);
+  white-space: nowrap;
+}
+.xf-motion-slider.is-active .xf-slider-bubble {
+  transform: translateX(-50%) scale(1);
+  opacity: 1;
+}
+
+/* ---------- Speed Dial: +→× 45° 260ms, 100ms fan-out ---------- */
+.xf-speed-dial {
+  position: fixed;
+  right: 18px;
+  bottom: 86px;
+  z-index: 900;
+  display: grid;
+  justify-items: end;
+  gap: 8px;
+}
+.xf-speed-dial .xf-command-fab {
+  position: relative;
+  right: auto;
+  bottom: auto;
+}
+.xf-fab-plus {
+  display: inline-block;
+  font-size: 20px;
+  line-height: 1;
+  transition: transform 260ms var(--xf-ease-spring);
+}
+.xf-speed-dial.is-open .xf-fab-plus {
+  transform: rotate(45deg);
+}
+.xf-speed-dial-actions {
+  display: grid;
+  gap: 6px;
+  justify-items: end;
+}
+.xf-speed-dial-actions button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 11px;
+  border: 1px solid rgba(255, 46, 147, 0.4);
+  background: #111118;
+  color: #f2e9f0;
+  font: 700 9px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+  animation: xf-dial-in 280ms var(--xf-ease-tooltip) both;
+}
+@keyframes xf-dial-in {
+  from { transform: translateY(14px) scale(0.75); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+/* ---------- File Drop: zone 1.02–1.04, dock scale(0.55) 360ms ---------- */
+.xf-vault-dropzone {
+  transition: transform 200ms var(--xf-ease-out), box-shadow 200ms var(--xf-ease-out);
+}
+.xf-vault-dropzone.is-dragover {
+  transform: scale(1.02);
+  box-shadow: inset 0 0 0 2px var(--xf-pink, #ff2e93), 0 0 40px rgba(255, 46, 147, 0.18);
+}
+.xf-drop-hint {
+  padding: 10px 12px;
+  border: 1px dashed rgba(255, 46, 147, 0.6);
+  color: #ffb3d7;
+  font: 700 9px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.1em;
+  text-align: center;
+}
+.xf-drop-dock {
+  display: inline-block;
+  padding: 7px 10px;
+  border: 1px solid rgba(0, 240, 255, 0.5);
+  background: #111118;
+  color: #bffbff;
+  font: 700 9px 'IBM Plex Mono', monospace;
+  animation: xf-dock-in 360ms cubic-bezier(0.34, 1.36, 0.64, 1);
+}
+@keyframes xf-dock-in {
+  from { transform: scale(1.1) rotate(-2deg); opacity: 0.6; }
+  to { transform: scale(0.55) rotate(0deg); opacity: 1; }
+}
+
+/* ---------- Palette listbox active option ---------- */
+.palette-row.is-active {
+  background: #1c0a16;
+  color: #fff;
+  box-shadow: inset 3px 0 0 var(--xf-pink, #ff2e93);
+}
+.palette-empty {
+  padding: 14px 16px;
+  font: 700 9px 'IBM Plex Mono', monospace;
+  color: #8a7d88;
+}
+
+/* ---------- Card context menu ---------- */
+.xf-card-menu {
+  position: fixed;
+  z-index: 13000;
+  min-width: 210px;
+  background: #111118;
+  border: 1px solid rgba(255, 46, 147, 0.5);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6);
+  padding: 6px;
+  animation: xf-tooltip-in 220ms var(--xf-ease-tooltip);
+  transform-origin: top left;
+}
+.xf-card-menu-head {
+  padding: 6px 8px;
+  font: 700 8px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.1em;
+  color: #ff8dce;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.xf-card-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 8px;
+  background: none;
+  border: 0;
+  color: #e8dde6;
+  font: 700 9px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.06em;
+  cursor: pointer;
+  text-align: left;
+}
+.xf-card-menu button.is-active,
+.xf-card-menu button:hover {
+  background: rgba(255, 46, 147, 0.14);
+  color: #fff;
+}
+
+/* ---------- Signal metrics ---------- */
+.xf-signal-metrics {
+  margin: 0 0 18px;
+}
+.xf-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+}
+.xf-metric-card {
+  border: 1px solid rgba(255, 46, 147, 0.28);
+  background: #111118;
+  padding: 14px;
+}
+.xf-metric-card small {
+  display: block;
+  font: 700 8px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.14em;
+  color: #ff8dce;
+}
+.xf-metric-card > b {
+  display: block;
+  font-size: 34px;
+  line-height: 1.1;
+  margin: 6px 0;
+  color: #fff;
+}
+.xf-metric-card p {
+  font-size: 10px;
+  line-height: 1.55;
+  color: #a79aa6;
+}
+.xf-metric-clear {
+  color: #7ee8c7;
+}
+.xf-metric-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  font-size: 10px;
+  color: #cbbfc9;
+}
+.xf-metric-list button {
+  background: none;
+  border: 0;
+  color: #ffb3d7;
+  font: inherit;
+  cursor: pointer;
+  text-align: left;
+  padding: 2px 0;
+}
+.xf-metric-list button:hover {
+  color: #fff;
+  text-decoration: underline;
+}
+.xf-coverage-readout {
+  display: inline-flex;
+  gap: 4px;
+  align-items: baseline;
+}
+
+/* ---------- Help overlay ---------- */
+.xf-help {
+  max-height: 82vh;
+  overflow: auto;
+  padding-bottom: 14px;
+}
+.xf-help-section {
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+  padding: 0 16px;
+}
+.xf-help-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  padding: 13px 0;
+  background: none;
+  border: 0;
+  color: #fff;
+  font: 700 10px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+}
+.xf-help-list {
+  display: grid;
+  gap: 10px;
+  padding-bottom: 14px;
+}
+.xf-help-list > div {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) 2fr;
+  gap: 12px;
+}
+.xf-help-list dt {
+  font: 700 10px 'IBM Plex Mono', monospace;
+  color: #ffb3d7;
+}
+.xf-help-list dt code,
+.xf-help-list dt kbd {
+  font: inherit;
+  color: #00f0ff;
+}
+.xf-help-list dd {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+  color: #cbbfc9;
+}
+.xf-help-note {
+  font-size: 10px;
+  color: #8a7d88;
+  padding-bottom: 12px;
+}
+.xf-help-foot {
+  padding: 14px 16px 0;
+}
+.xf-help-btn {
+  border: 1px solid rgba(0, 240, 255, 0.28);
+  background: rgba(0, 240, 255, 0.05);
+  color: #9fb1bd;
+  font: 700 9px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.1em;
+  padding: 0 10px;
+  min-height: 34px;
+  cursor: pointer;
+}
+.xf-help-btn:hover {
+  color: #fff;
+  border-color: #00f0ff;
+}
+
+/* ---------- Layouts popover ---------- */
+.xf-all-layouts-btn {
+  border: 1px solid rgba(255, 46, 147, 0.4);
+  background: rgba(255, 46, 147, 0.08);
+  color: #ffb3d7;
+  font: 700 8px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.08em;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+.xf-layouts-list {
+  display: grid;
+  gap: 6px;
+  padding: 12px 16px;
+  max-height: 50vh;
+  overflow: auto;
+}
+.xf-layout-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.xf-layout-row input {
+  flex: 1;
+  min-width: 0;
+  background: #08080c;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  color: #fff;
+  padding: 7px 9px;
+  font: 700 10px 'IBM Plex Mono', monospace;
+}
+.xf-layout-row span {
+  font: 700 8px 'IBM Plex Mono', monospace;
+  color: #8a7d88;
+  white-space: nowrap;
+}
+.xf-layout-row button {
+  border: 1px solid rgba(255, 46, 147, 0.35);
+  background: rgba(255, 46, 147, 0.08);
+  color: #ffb3d7;
+  font: 700 8px 'IBM Plex Mono', monospace;
+  padding: 7px 9px;
+  cursor: pointer;
+}
+
+/* ---------- View-all + relations ---------- */
+.xf-view-all {
+  margin-top: 8px;
+  border: 1px solid rgba(0, 240, 255, 0.3);
+  background: rgba(0, 240, 255, 0.05);
+  color: #bffbff;
+  font: 700 8px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.08em;
+  padding: 6px 9px;
+  cursor: pointer;
+}
+.relation-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 6px 0;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 5px 8px;
+  background: #08080c;
+}
+.relation-search input {
+  flex: 1;
+  min-width: 0;
+  background: none;
+  border: 0;
+  color: #fff;
+  font: 700 9px 'IBM Plex Mono', monospace;
+}
+.xf-relation-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.relation-none {
+  font-size: 9px;
+  color: #8a7d88;
+}
+.heat-formula {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font: 700 8px 'IBM Plex Mono', monospace;
+  color: #8a7d88;
+  margin: 4px 0 8px;
+}
+.heat-formula button {
+  border: 1px solid rgba(0, 240, 255, 0.3);
+  background: none;
+  color: #bffbff;
+  font: inherit;
+  padding: 3px 7px;
+  cursor: pointer;
+}
+
+/* ---------- Spatial previews (P7) ---------- */
+.xf-spatial-previews {
+  display: flex;
+  gap: 6px;
+  margin-top: 6px;
+}
+.xf-spatial-preview {
+  display: grid;
+  gap: 3px;
+  justify-items: center;
+  padding: 5px 6px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #08080c;
+  color: #a79aa6;
+  font: 700 7px 'IBM Plex Mono', monospace;
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+.xf-spatial-preview.active {
+  border-color: var(--xf-pink, #ff2e93);
+  color: #fff;
+}
+.xf-preview-art {
+  display: flex;
+  gap: 2px;
+  align-items: flex-end;
+  height: 16px;
+}
+.xf-preview-art i {
+  display: block;
+  width: 9px;
+  height: 12px;
+  background: #2a2430;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+}
+.preview-plasma .xf-preview-art i {
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, #ff8dce, #ff2e93 70%);
+  border-color: rgba(255, 46, 147, 0.6);
+}
+.preview-plasma .xf-preview-art i:nth-child(2) { height: 15px; }
+.preview-matter .xf-preview-art i {
+  background: linear-gradient(145deg, #8b5cf6, #3b2a5e);
+  border-color: rgba(139, 92, 246, 0.7);
+  clip-path: polygon(50% 0, 100% 100%, 0 100%);
+}
+.preview-matter .xf-preview-art i:nth-child(2) { height: 16px; }
+.xf-spatial-disabled-note {
+  display: block;
+  font-size: 8px;
+  color: #8a7d88;
+  margin-top: 4px;
+  max-width: 260px;
+}
+.xf-global-spatial-options select:disabled {
+  opacity: 0.45;
+}
+
+/* ---------- Brand artwork ---------- */
+.xf-brand-art {
+  width: 96px;
+  height: 96px;
+  object-fit: cover;
+  border: 1px solid rgba(255, 46, 147, 0.45);
+  box-shadow: 0 0 24px rgba(255, 46, 147, 0.18);
+}
+.xf-brand-art-small {
+  width: 54px;
+  height: 54px;
+}
+.xf-first-run .xf-brand-art {
+  margin-bottom: 10px;
+}
+.m6-files-capability .xf-brand-art {
+  margin-bottom: 12px;
+}
+.xf-tour-brand img {
+  border: 1px solid rgba(255, 46, 147, 0.5);
+  object-fit: cover;
+}
+
+/* ---------- Dialog entrance (Card Expand family) ---------- */
+.xf-palette,
+.xf-account-panel {
+  animation: xf-dialog-in 350ms var(--xf-ease-out);
+}
+@keyframes xf-dialog-in {
+  from { transform: translateY(10px) scale(0.985); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+
+/* ---------- Reduced motion: instant end-states, no travel ---------- */
+@media (prefers-reduced-motion: reduce) {
+  .xf-root button,
+  .xf-tour-card button,
+  .xf-studio-shell button,
+  .shard-inner,
+  .xf-expand,
+  .xf-expand-inner,
+  .xf-accordion-body,
+  .xf-accordion-chevron,
+  .xf-toast-stack .xf-toast,
+  .xf-rolling-strip,
+  .xf-tooltip,
+  .xf-slider-bubble,
+  .xf-fab-plus,
+  .xf-vault-dropzone,
+  .xf-palette,
+  .xf-account-panel {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+    animation-delay: 0ms !important;
+    transition-delay: 0ms !important;
+  }
+  .xf-toast-stack .xf-toast.is-receded { transform: none; }
+  .xf-shard.dragging .shard-inner,
+  .xf-shard.long-pressing .shard-inner,
+  .xf-shard.long-pressed .shard-inner,
+  .xf-floor.is-dragging .xf-shard:not(.dragging) .shard-inner,
+  .xf-floor.has-long-press .xf-shard:not(.long-pressing):not(.long-pressed) .shard-inner {
+    transform: none;
+  }
+  .xf-vault-dropzone.is-dragover { transform: none; }
+  .xf-tick-circle, .xf-tick-check { animation-duration: 0.01ms !important; animation-delay: 0ms !important; }
+}
+html[data-xf-motion='reduced'] .xf-root button,
+html[data-xf-motion='reduced'] .shard-inner,
+html[data-xf-motion='reduced'] .xf-expand,
+html[data-xf-motion='reduced'] .xf-accordion-body,
+html[data-xf-motion='reduced'] .xf-accordion-chevron,
+html[data-xf-motion='reduced'] .xf-toast-stack .xf-toast,
+html[data-xf-motion='reduced'] .xf-rolling-strip,
+html[data-xf-motion='reduced'] .xf-tooltip,
+html[data-xf-motion='reduced'] .xf-slider-bubble,
+html[data-xf-motion='reduced'] .xf-fab-plus,
+html[data-xf-motion='reduced'] .xf-vault-dropzone,
+html[data-xf-motion='reduced'] .xf-palette,
+html[data-xf-motion='reduced'] .xf-account-panel {
+  transition-duration: 0.01ms !important;
+  animation-duration: 0.01ms !important;
+  animation-delay: 0ms !important;
+  transition-delay: 0ms !important;
+}
+html[data-xf-motion='reduced'] .xf-toast-stack .xf-toast.is-receded { transform: none; }
+html[data-xf-motion='reduced'] .xf-shard.dragging .shard-inner,
+html[data-xf-motion='reduced'] .xf-shard.long-pressing .shard-inner,
+html[data-xf-motion='reduced'] .xf-shard.long-pressed .shard-inner,
+html[data-xf-motion='reduced'] .xf-floor.is-dragging .xf-shard:not(.dragging) .shard-inner,
+html[data-xf-motion='reduced'] .xf-floor.has-long-press .xf-shard:not(.long-pressing):not(.long-pressed) .shard-inner {
+  transform: none;
+}
+html[data-xf-motion='reduced'] .xf-vault-dropzone.is-dragover { transform: none; }
+html[data-xf-motion='reduced'] .xf-tick-circle,
+html[data-xf-motion='reduced'] .xf-tick-check { animation-duration: 0.01ms !important; animation-delay: 0ms !important; }
