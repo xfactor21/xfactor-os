@@ -200,14 +200,14 @@ export function isSurfaceLocked(id: DemoSurfaceId, demo: boolean = IS_DEMO): boo
  * Microsoft Store listing goes live or Chris sets a price.
  */
 export const DEMO_CTA = {
-  /** Microsoft Store listing URL. Null until the listing exists; the direct download is the primary CTA meanwhile. */
-  storeUrl: null as string | null,
-  /** Direct desktop download (v0.9.0 Windows build, Drive). */
+  /** Pre-release purchase URL (Payhip, live Dec 21, 2026). Microsoft Store listing later; planet.X handles purchases itself. */
+  storeUrl: 'https://payhip.com/b/fgtjd' as string | null,
+  /** Direct desktop download (Windows pre-release build, Drive). */
   downloadUrl: 'https://drive.google.com/file/d/1Wq6bJqvJCTlEmt2PDZdkmgLT8hDOzOI-/view?usp=drivesdk',
   /** Free-trial length on the desktop build, in days. */
   trialDays: 7,
-  /** Price copy. Null = show no price anywhere (Chris has not set one). */
-  priceLabel: null as string | null,
+  /** Price copy (Chris, Dec 21, 2026): pre-release $29.99, production release $59.99, lifetime updates. */
+  priceLabel: 'Pre-release $29.99 with lifetime updates — $59.99 at production release.' as string | null,
 } as const;
 
 export interface DemoCtaTarget {
@@ -218,7 +218,7 @@ export interface DemoCtaTarget {
 
 /** Primary purchase CTA: the Store listing once it exists, the direct download until then. */
 export function primaryCta(): DemoCtaTarget {
-  if (DEMO_CTA.storeUrl) return { href: DEMO_CTA.storeUrl, label: 'GET IT ON THE MICROSOFT STORE', via: 'store' };
+  if (DEMO_CTA.storeUrl) return { href: DEMO_CTA.storeUrl, label: 'GET THE PRE-RELEASE — $29.99', via: 'store' };
   return { href: DEMO_CTA.downloadUrl, label: 'DOWNLOAD THE DESKTOP APP', via: 'download' };
 }
 
