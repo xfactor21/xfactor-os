@@ -75,11 +75,24 @@ export default defineConfig(({ mode }) => {
     react(),
     {
       name: 'xfactor-version-stamp',
-      transformIndexHtml(html) {
+      transformIndexHtml(html, ctx) {
         const stamped = html
           .replaceAll('__XFACTOR_VERSION__', buildStamp.version)
           .replaceAll('__XFACTOR_BUILD__', buildStamp.build)
-        return demoBuild ? stamped.replaceAll('Controlled Chaos', 'Web Demo') : stamped
+        if (!demoBuild) return stamped
+        const demo = stamped.replaceAll('Controlled Chaos', 'Web Demo')
+        // GA4 (same property as planet-x.co) on the public web demo only —
+        // never in the desktop/Tauri build or the widget window. The
+        // cross-domain linker stitches sessions across planet-x.co and
+        // its tagged subdomains.
+        if (!/[\\/]index\.html$/.test(ctx.filename)) return demo
+        const gaTag = [
+          '<script async src="https://www.googletagmanager.com/gtag/js?id=G-1SHC3B1ZYX"></script>',
+          '<script>window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}',
+          "gtag('js',new Date());",
+          "gtag('config','G-1SHC3B1ZYX',{linker:{domains:['planet-x.co','software.planet-x.co','xfactoros.planet-x.co','rea.planet-x.co']}});</script>",
+        ].join('')
+        return demo.replace('</head>', `${gaTag}</head>`)
       },
     },
     {
