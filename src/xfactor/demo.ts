@@ -222,6 +222,22 @@ export function primaryCta(): DemoCtaTarget {
   return { href: DEMO_CTA.downloadUrl, label: 'DOWNLOAD THE DESKTOP APP', via: 'download' };
 }
 
+/**
+ * Limit-wall email capture (Dec 21, 2026).
+ *
+ * Posts to the same public MailerLite form planet-x.co uses — no API
+ * key, subscribers join the existing planet.X list and welcome
+ * automation. The hidden `fields[source]` value is stored only once a
+ * text field named `source` exists in MailerLite; until then
+ * MailerLite drops the unknown key and the signup still lands.
+ * Capture is optional and never gates the demo: signing up does not
+ * save the demo workspace, which stays in the visitor's browser.
+ */
+export const DEMO_EMAIL_CAPTURE = {
+  formAction: 'https://assets.mailerlite.com/jsonp/2708915/forms/206781377384809891/subscribe',
+  source: 'xfactoros-demo-wall',
+} as const;
+
 export interface CrossPromo {
   name: string;
   blurb: string;
@@ -373,5 +389,11 @@ export const DEMO_COPY = {
   quotaFullTitle: 'DEMO ITEM LIMIT REACHED',
   quotaFullBody: 'The web demo lets you add 3 items of your own. Delete one of your demo items to make room, reset the demo, or get the desktop app for the full workspace.',
   seededLocked: 'Seeded demo content is reset-only. Reset the demo to restore it, or add your own item within the demo quota.',
+  captureTitle: 'NOT READY TO BUY?',
+  captureBody: 'Get pre-release updates by email — what ships, what changes, and when the production release lands. Optional; you can keep exploring either way.',
+  captureNote: 'Signing up does not save this demo workspace. Demo data stays in this browser — export a backup from Tape if you want to keep it.',
+  captureLabel: 'Email address',
+  captureButton: 'EMAIL ME UPDATES',
+  captureSuccess: 'Sent — check your inbox to confirm.',
   sampleHonesty: 'In-browser preview of this sample only. Real project runs — terminal, builds, and processes — are desktop capabilities.',
 } as const;

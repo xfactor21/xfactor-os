@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { Download, ExternalLink, HelpCircle, Lock, MonitorDown, Play, RotateCcw, X } from 'lucide-react';
-import { DEMO_COPY, DEMO_CROSS_PROMO, DEMO_CTA, demoLock, primaryCta, type DemoSurfaceId, type DemoTip } from './demo';
+import { DEMO_COPY, DEMO_CROSS_PROMO, DEMO_CTA, DEMO_EMAIL_CAPTURE, demoLock, primaryCta, type DemoSurfaceId, type DemoTip } from './demo';
 import './demo.css';
 
 /**
@@ -83,6 +83,55 @@ export function DemoBanner({ demoWorkspace = false, quotaUsed, quotaLimit, onOpe
   );
 }
 
+/**
+ * Optional limit-wall email capture. Posts to the public MailerLite
+ * form (see DEMO_EMAIL_CAPTURE) into a hidden iframe so the demo is
+ * never navigated away. No dark patterns: the purchase CTA, reset,
+ * and keep-exploring paths stay equally available, and the copy says
+ * plainly that signing up does not save the demo workspace.
+ */
+export function DemoEmailCapture() {
+  const [submitted, setSubmitted] = useState(false);
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const inputId = `xf-demo-capture-email-${uid}`;
+  const frameName = `xf-demo-capture-frame-${uid}`;
+  return (
+    <section className="xf-demo-capture" aria-label="Get xFactor.OS pre-release updates by email">
+      <h3>{DEMO_COPY.captureTitle}</h3>
+      <p>{DEMO_COPY.captureBody}</p>
+      {submitted ? (
+        <p className="xf-demo-capture-success" role="status">{DEMO_COPY.captureSuccess}</p>
+      ) : (
+        <form
+          className="xf-demo-capture-form"
+          method="post"
+          action={DEMO_EMAIL_CAPTURE.formAction}
+          target={frameName}
+          onSubmit={() => setSubmitted(true)}
+        >
+          <label htmlFor={inputId}>{DEMO_COPY.captureLabel}</label>
+          <div className="xf-demo-capture-row">
+            <input
+              id={inputId}
+              name="fields[email]"
+              type="email"
+              autoComplete="email"
+              required
+              placeholder="Your email"
+            />
+            <button type="submit">{DEMO_COPY.captureButton}</button>
+          </div>
+          <input type="hidden" name="ml-submit" value="1" />
+          <input type="hidden" name="anticsrf" value="true" />
+          <input type="hidden" name="fields[source]" value={DEMO_EMAIL_CAPTURE.source} />
+        </form>
+      )}
+      <p className="xf-demo-capture-note">{DEMO_COPY.captureNote}</p>
+      <iframe name={frameName} title="" aria-hidden="true" tabIndex={-1} hidden />
+    </section>
+  );
+}
+
 export interface DemoLimitPromptState {
   title: string;
   body: string;
@@ -106,6 +155,7 @@ export function DemoLimitPrompt({ prompt, quotaUsed, quotaLimit, onClose, onRese
           <p className="xf-demo-limit-count">{DEMO_COPY.quotaLabel(quotaUsed, quotaLimit)}</p>
         )}
         <DemoCtaButtons/>
+        <DemoEmailCapture/>
         <div className="xf-demo-limit-actions">
           {onResetDemo && <button type="button" onClick={onResetDemo}><RotateCcw size={13}/> RESET DEMO DATA</button>}
           <button type="button" onClick={onClose}>KEEP EXPLORING</button>

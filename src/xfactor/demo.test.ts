@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  DEMO_COPY, DEMO_CROSS_PROMO, DEMO_CTA, DEMO_LOCKS, DEMO_USER_ITEM_LIMIT, IS_DEMO,
+  DEMO_COPY, DEMO_CROSS_PROMO, DEMO_CTA, DEMO_EMAIL_CAPTURE, DEMO_LOCKS, DEMO_USER_ITEM_LIMIT, IS_DEMO,
   canCreateDemoUserItems, canRestoreDemoUserItem, countDemoUserItems, demoLock,
   demoQuotaState, dismissDemoTip, isSurfaceLocked, loadDismissedDemoTips,
   primaryCta, resetDemoTips, shouldSeedDemoWorkspace,
@@ -53,6 +53,32 @@ describe('web demo mode', () => {
     expect(DEMO_COPY.banner).toMatch(/stays in this browser/i);
     expect(DEMO_COPY.existingUser).toMatch(/untouched/i);
     expect(DEMO_COPY.existingUser).toMatch(/never deletes/i);
+  });
+
+  it('pins the limit-wall email capture to the public planet.X MailerLite form', () => {
+    expect(DEMO_EMAIL_CAPTURE.formAction).toBe(
+      'https://assets.mailerlite.com/jsonp/2708915/forms/206781377384809891/subscribe',
+    );
+    expect(DEMO_EMAIL_CAPTURE.source).toBe('xfactoros-demo-wall');
+  });
+
+  it('keeps capture copy honest: optional, no saved-workspace claim, no version or address', () => {
+    const copy = [
+      DEMO_COPY.captureTitle,
+      DEMO_COPY.captureBody,
+      DEMO_COPY.captureNote,
+      DEMO_COPY.captureLabel,
+      DEMO_COPY.captureButton,
+      DEMO_COPY.captureSuccess,
+    ].join(' ');
+    expect(DEMO_COPY.captureBody).toMatch(/optional/i);
+    expect(DEMO_COPY.captureBody).toMatch(/keep exploring/i);
+    expect(DEMO_COPY.captureNote).toMatch(/does not save/i);
+    expect(DEMO_COPY.captureNote).toMatch(/stays in this browser/i);
+    expect(DEMO_COPY.captureNote).toMatch(/export a backup from Tape/i);
+    expect(DEMO_COPY.captureSuccess).toMatch(/check your inbox to confirm/i);
+    expect(copy).not.toMatch(/\bv?\d+\.\d+(\.\d+)?\b/);
+    expect(copy).not.toMatch(/[\w.+-]+@[\w-]+\.[\w.]+/);
   });
 
   it('cross-promotes only verified planet.X URLs (or an honest unlinked entry)', () => {
