@@ -32,16 +32,17 @@ describe('web demo mode', () => {
     }
   });
 
-  it('points the primary CTA at the direct download until a Store URL exists', () => {
-    expect(DEMO_CTA.storeUrl).toBeNull();
+  it('points the primary CTA at the live Payhip pre-release listing', () => {
+    expect(DEMO_CTA.storeUrl).toBe('https://payhip.com/b/fgtjd');
     const cta = primaryCta();
-    expect(cta.via).toBe('download');
-    expect(cta.href).toBe(DEMO_CTA.downloadUrl);
-    expect(cta.href).toContain('drive.google.com');
+    expect(cta.via).toBe('store');
+    expect(cta.href).toBe(DEMO_CTA.storeUrl);
+    expect(cta.label).toContain('$29.99');
   });
 
-  it('makes no price claim while priceLabel is unset', () => {
-    expect(DEMO_CTA.priceLabel).toBeNull();
+  it('states the pre-release price framing Chris set Dec 21, 2026', () => {
+    expect(DEMO_CTA.priceLabel).toContain('$29.99');
+    expect(DEMO_CTA.priceLabel).toContain('$59.99');
     expect(DEMO_COPY.trialLine).toContain(`${DEMO_CTA.trialDays}-day free trial`);
     expect(DEMO_COPY.trialLine).not.toMatch(/\$/);
   });
